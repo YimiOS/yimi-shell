@@ -47,6 +47,8 @@ State（协议/窗口/工作区）
 
 ## 验收
 
+操作步骤见 [`compositor-tty-acceptance.md`](compositor-tty-acceptance.md)。
+
 - TTY 启动后能显示 yimi-shell Panel/Dock。
 - 打开终端/文件/浏览器，鼠标、键盘、输入法可用。
 - VT 切回/切回恢复。

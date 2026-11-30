@@ -71,6 +71,9 @@ yimi-compositor/src/
 
 ## TTY 验收清单（待人工）
 
+完整步骤、命令和失败排查见 [`compositor-tty-acceptance.md`](compositor-tty-acceptance.md)；
+最简单的入口是 `compositor/run-drm.sh`。
+
 1. 切到空闲 VT，运行 `yimi-compositor --drm`，确认日志选中 connector/mode，
    屏幕出现 0x14181c 背景。
 2. 启动终端/文件/浏览器，确认键盘、鼠标移动、点击聚焦、拖动、Super+拖动/缩放。
