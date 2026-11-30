@@ -118,6 +118,18 @@ impl State {
                     }
                 }
 
+                if modifiers.logo && modifiers.shift {
+                    let delta = match symbol {
+                        Keysym::Left => Some(-1),
+                        Keysym::Right => Some(1),
+                        _ => None,
+                    };
+                    if let Some(delta) = delta {
+                        state.move_focused_to_workspace_relative(delta);
+                        return FilterResult::Intercept(());
+                    }
+                }
+
                 if modifiers.logo {
                     let workspace = match symbol {
                         Keysym::_1 => Some(0),

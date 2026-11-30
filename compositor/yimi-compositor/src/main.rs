@@ -91,6 +91,7 @@ SHORTCUTS:
     Super+Down          Restore / minimize
     Super+Ctrl+Arrows   Snap to half screen
     Super+Ctrl+1..4     Snap to quarter screen
+    Super+Shift+Left/Right  Move window to previous/next workspace
     Drag a title bar    Move a floating window (client-side move request)
 "
 }

@@ -40,8 +40,15 @@
 - 已接全屏：xdg-shell `fullscreen_request`/`unfullscreen_request` 与 `Super+F`；退出全屏恢复原位置/尺寸。
 - 拖动时显示半屏/四分之一屏的 TDesign 蓝色半透明 drop-zone 预览，释放后吸附。
 - 焦点窗口绘制 2px TDesign 蓝色边框；全屏/最小化时隐藏。
+- `Super+Shift+←/→` 把焦点窗口移到上一个/下一个工作区（循环）。
 
-## 下一步
+## 下一步（真正可用）
+
+- DRM/udev/libseat/libinput 后端与 session 入口：见
+  [compositor-drm-session-plan.md](compositor-drm-session-plan.md)。
+- 预检：`compositor/scripts/check-drm-session.sh`。
+
+## 后续
 
 1. ~~边缘/角落 drop zones~~（半屏、四分之一屏）；已在拖动释放时落地。
 2. ~~无边框拖动（Super+拖动）~~；标题栏/装饰仍待做。

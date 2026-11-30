@@ -787,6 +787,12 @@ impl State {
         }
     }
 
+    pub fn move_focused_to_workspace_relative(&mut self, delta: isize) {
+        let count = WORKSPACE_COUNT as isize;
+        let target = (self.active_workspace as isize + delta).rem_euclid(count) as usize;
+        self.move_focused_to_workspace(target);
+    }
+
     pub fn move_focused_to_workspace(&mut self, workspace: usize) {
         if workspace >= WORKSPACE_COUNT || workspace == self.active_workspace {
             return;
