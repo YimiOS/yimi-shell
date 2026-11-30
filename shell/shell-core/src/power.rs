@@ -24,9 +24,17 @@ impl PowerAction {
     pub fn run(self) -> Result<()> {
         log_info!("power: {}", self.label());
         match self {
-            // niri 的会话退出动作；不带确认对话框（确认由调用方负责）。
+            // 注销必须同时适配 niri 和自研合成器：niri 用它的 quit action，
+            // Smithay 会话没有 niri，改为结束当前 logind session。
             PowerAction::Logout => {
-                spawn_process("niri", &["msg", "action", "quit", "--skip-confirmation"])
+                if std::env::var("YIMI_COMPOSITOR").as_deref() == Ok("smithay") {
+                    match std::env::var("XDG_SESSION_ID") {
+                        Ok(session) => spawn_process("loginctl", &["terminate-session", &session]),
+                        Err(_) => spawn_process("systemctl", &["--user", "exit"]),
+                    }
+                } else {
+                    spawn_process("niri", &["msg", "action", "quit", "--skip-confirmation"])
+                }
             }
             PowerAction::Reboot => spawn_process("systemctl", &["reboot"]),
             PowerAction::Shutdown => spawn_process("systemctl", &["poweroff"]),

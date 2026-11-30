@@ -42,8 +42,7 @@ fn main() -> glib::ExitCode {
     // 第二个实例只会触发 activate；只重新 present Panel/Dock，
     // 绝不能遍历 app.windows()，否则会把两个 overlay 和菜单窗口一起弹出来。
     let built = Rc::new(Cell::new(false));
-    let surfaces: Rc<RefCell<Option<(gtk::Window, gtk::Window)>>> =
-        Rc::new(RefCell::new(None));
+    let surfaces: Rc<RefCell<Option<(gtk::Window, gtk::Window)>>> = Rc::new(RefCell::new(None));
 
     app.connect_activate(move |app| {
         if built.replace(true) {

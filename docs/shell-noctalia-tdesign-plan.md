@@ -50,5 +50,7 @@ Tauri 应用继续使用 TDesign React；GTK 应用继续 `yimi-appkit`。两者
 - Supervisor 单实例锁改用 `flock -o` 外层持锁，锁 fd 不再被 Shell/Launcher/Search 继承，避免旧 supervisor 退出后新 supervisor 起不来。
 - 交互控件已加 TDesign 风格的 120ms 背景/文字过渡。
 - TDesign 深色 token 第一版已落到 `shell/yimi-shell/src/style.css`，并同步到 `yimi-launchpad`、`yimi-search`、`yimi-installer` 的样式：品牌蓝、分层中性色、圆角 6/8/12、间距与字号统一。
+- Dock/Search 的窗口聚焦/关闭已改走 `CompositorClient`（niri 与 Smithay 共用）；
+  Smithay 会话里的注销改用 `loginctl terminate-session`，不再硬编码 `niri msg`。
 - 当前仍是 niri + yimi-shell；合成器在 `Yimi-shell/compositor/yimi-compositor` 按 Umbriel stacking 推进。
 - 仍需逐项验收：托盘/菜单/控制中心/Launcher 的视觉一致性和对比度。

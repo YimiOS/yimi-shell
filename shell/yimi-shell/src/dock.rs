@@ -147,11 +147,12 @@ pub fn build(app: &gtk::Application, client: Arc<dyn CompositorClient>) -> gtk::
     });
     let running = collect_running(&client);
 
+    let menu = DockMenu::build(Arc::clone(&client));
     let dock = Rc::new(Dock {
         window: window.clone(),
         root,
         client,
-        menu: DockMenu::build(),
+        menu,
         state: RefCell::new(State { running, pinned }),
         catalog: RefCell::new(apps::list_apps()),
         signature: RefCell::new(String::new()),
@@ -220,7 +221,9 @@ impl Dock {
             button.connect_clicked(move |_| {
                 log_info!("dock: 点击 {label}");
                 if let Some(app) = this.running_for(app_ids) {
-                    focus_window(app.window_id);
+                    if let Err(err) = this.client.focus_window(app.window_id) {
+                        log_warn!("dock: 聚焦窗口 {} 失败: {err}", app.window_id);
+                    }
                 } else if program == "yimi-search" {
                     // 还没装原生 Search 时回退到 Tauri 版，避免按钮失效。
                     if let Err(err) = spawn_process(program, &[]) {
@@ -271,7 +274,9 @@ impl Dock {
                 log_info!("dock: 点击固定项 {target_label}");
                 let keys: Vec<&str> = lookup_keys.iter().map(String::as_str).collect();
                 if let Some(app) = this.running_for(&keys) {
-                    focus_window(app.window_id);
+                    if let Err(err) = this.client.focus_window(app.window_id) {
+                        log_warn!("dock: 聚焦窗口 {} 失败: {err}", app.window_id);
+                    }
                     return;
                 }
                 if let Err(err) = apps::launch_id(&target_id) {
@@ -315,6 +320,7 @@ impl Dock {
         }
 
         for app in extras {
+            let focus_client = Arc::clone(&self.client);
             // 目录快照是 Shell 启动时扫的；新装应用可能还不在快照里，
             // 这里按 app_id 现扫一次，避免 Dock 显示通用图标。
             let entry = apps::find_in(&catalog, &app.app_id)
@@ -334,7 +340,9 @@ impl Dock {
             let click_label = label.clone();
             button.connect_clicked(move |_| {
                 log_info!("dock: 聚焦 {click_label}");
-                focus_window(window_id);
+                if let Err(err) = focus_client.focus_window(window_id) {
+                    log_warn!("dock: 聚焦窗口 {window_id} 失败: {err}");
+                }
             });
             let target = DockTarget {
                 label: label.clone(),
@@ -686,13 +694,6 @@ fn dock_button(image: &gtk::Image, tooltip: &str, running: bool) -> (gtk::Button
 
     button.set_child(Some(&overlay));
     (button, dot)
-}
-
-fn focus_window(window_id: u64) {
-    let id = window_id.to_string();
-    if let Err(err) = spawn_process("niri", &["msg", "action", "focus-window", "--id", &id]) {
-        log_warn!("dock: 聚焦窗口 {window_id} 失败: {err}");
-    }
 }
 
 fn spawn_or_log(program: &str, args: &[&str]) {

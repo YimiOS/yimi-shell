@@ -448,10 +448,7 @@ impl Search {
                 }
             }
             Action::FocusWindow(window_id) => {
-                let id = window_id.to_string();
-                if let Err(err) =
-                    spawn_process("niri", &["msg", "action", "focus-window", "--id", &id])
-                {
+                if let Err(err) = self.client.focus_window(window_id) {
                     log_warn!("search: 聚焦窗口 {window_id} 失败: {err}");
                 }
             }

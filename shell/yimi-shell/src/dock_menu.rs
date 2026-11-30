@@ -5,10 +5,13 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gtk::glib;
 use gtk::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+
+use yimi_shell_core::{log_warn, CompositorClient};
 
 use crate::overlay::{focus_first_button, focus_step, hide_window};
 
@@ -31,10 +34,11 @@ pub struct DockMenu {
     card: gtk::Box,
     list: gtk::Box,
     refresh: RefCell<Option<Rc<dyn Fn()>>>,
+    client: Arc<dyn CompositorClient>,
 }
 
 impl DockMenu {
-    pub fn build() -> Rc<Self> {
+    pub fn build(client: Arc<dyn CompositorClient>) -> Rc<Self> {
         let window = gtk::Window::new();
         window.add_css_class("overlay-window");
         window.init_layer_shell();
@@ -76,6 +80,7 @@ impl DockMenu {
             card: card.clone(),
             list,
             refresh: RefCell::new(None),
+            client,
         });
 
         let gesture = gtk::GestureClick::new();
@@ -140,7 +145,7 @@ impl DockMenu {
             let this = Rc::clone(self);
             button.connect_clicked(move |_| {
                 this.hide();
-                run_action(&action);
+                this.run_action(&action);
                 if let Some(refresh) = this.refresh.borrow().as_ref() {
                     refresh();
                 }
@@ -158,41 +163,39 @@ impl DockMenu {
     }
 }
 
-fn run_action(action: &DockAction) {
-    match action {
-        DockAction::Focus(id) => {
-            yimi_shell_core::spawn_process(
-                "niri",
-                &["msg", "action", "focus-window", "--id", &id.to_string()],
-            )
-            .ok();
-        }
-        DockAction::LaunchProgram(program) => {
-            if let Err(err) = yimi_shell_core::spawn_process(program, &[]) {
-                yimi_shell_core::log_warn!("dock: 启动 {program} 失败: {err}");
+impl DockMenu {
+    fn run_action(&self, action: &DockAction) {
+        match action {
+            DockAction::Focus(id) => {
+                if let Err(err) = self.client.focus_window(*id) {
+                    log_warn!("dock: 聚焦窗口 {id} 失败: {err}");
+                }
             }
-        }
-        DockAction::LaunchId(id) => {
-            if let Err(err) = yimi_shell_core::apps::launch_id(id) {
-                yimi_shell_core::log_warn!("dock: 启动 {id} 失败: {err}");
+            DockAction::LaunchProgram(program) => {
+                if let Err(err) = yimi_shell_core::spawn_process(program, &[]) {
+                    log_warn!("dock: 启动 {program} 失败: {err}");
+                }
             }
-        }
-        DockAction::Pin(id) => {
-            if let Err(err) = yimi_shell_core::dock::pin(id) {
-                yimi_shell_core::log_warn!("dock: 固定 {id} 失败: {err}");
+            DockAction::LaunchId(id) => {
+                if let Err(err) = yimi_shell_core::apps::launch_id(id) {
+                    log_warn!("dock: 启动 {id} 失败: {err}");
+                }
             }
-        }
-        DockAction::Unpin(id) => {
-            if let Err(err) = yimi_shell_core::dock::unpin(id) {
-                yimi_shell_core::log_warn!("dock: 移除 {id} 失败: {err}");
+            DockAction::Pin(id) => {
+                if let Err(err) = yimi_shell_core::dock::pin(id) {
+                    log_warn!("dock: 固定 {id} 失败: {err}");
+                }
             }
-        }
-        DockAction::CloseWindow(id) => {
-            yimi_shell_core::spawn_process(
-                "niri",
-                &["msg", "action", "close-window", "--id", &id.to_string()],
-            )
-            .ok();
+            DockAction::Unpin(id) => {
+                if let Err(err) = yimi_shell_core::dock::unpin(id) {
+                    log_warn!("dock: 移除 {id} 失败: {err}");
+                }
+            }
+            DockAction::CloseWindow(id) => {
+                if let Err(err) = self.client.close_window(*id) {
+                    log_warn!("dock: 关闭窗口 {id} 失败: {err}");
+                }
+            }
         }
     }
 }
