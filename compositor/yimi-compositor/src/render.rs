@@ -10,25 +10,30 @@ use std::time::Instant;
 use smithay::{
     backend::renderer::{
         element::{
+            memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
             solid::{SolidColorBuffer, SolidColorRenderElement},
             surface::WaylandSurfaceRenderElement,
             Kind,
         },
         gles::GlesRenderer,
-        Color32F, ImportAll,
+        Color32F, ImportAll, ImportMem,
     },
     desktop::{
         space::{space_render_elements, SpaceRenderElements},
         Space, Window,
     },
+    input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     output::Output,
-    utils::{Logical, Rectangle},
+    utils::{Logical, Physical, Point, Rectangle},
+    wayland::compositor::with_states,
 };
 
 smithay::backend::renderer::element::render_elements! {
-    pub YimiRenderElements<'a, R, E> where R: ImportAll;
+    pub YimiRenderElements<'a, R, E> where R: ImportAll + ImportMem;
     Space=SpaceRenderElements<R, E>,
     Custom=&'a SolidColorRenderElement,
+    Cursor=WaylandSurfaceRenderElement<R>,
+    Arrow=MemoryRenderBufferRenderElement<R>,
 }
 
 use crate::{
@@ -67,6 +72,9 @@ pub fn render(state: &mut State) -> Result<RenderOutcome, Box<dyn std::error::Er
         output,
         start_time,
         snap_preview,
+        cursor_status,
+        cursor_location,
+        default_cursor,
         ..
     } = state;
 
@@ -74,9 +82,17 @@ pub fn render(state: &mut State) -> Result<RenderOutcome, Box<dyn std::error::Er
         BackendData::Winit(winit) => {
             render_winit(winit, space, output, start_time, snap_preview, border_rect)
         }
-        BackendData::Drm(drm) => {
-            render_drm(drm, space, output, start_time, snap_preview, border_rect)
-        }
+        BackendData::Drm(drm) => render_drm(
+            drm,
+            space,
+            output,
+            start_time,
+            snap_preview,
+            border_rect,
+            cursor_status,
+            *cursor_location,
+            default_cursor,
+        ),
     }
 }
 
@@ -123,6 +139,7 @@ fn render_winit(
     Ok(RenderOutcome::Presented)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_drm(
     drm: &mut DrmData,
     space: &Space<Window>,
@@ -130,6 +147,9 @@ fn render_drm(
     start_time: &Instant,
     preview: &Option<SnapPreview>,
     border_rect: Option<Rectangle<i32, Logical>>,
+    cursor_status: &CursorImageStatus,
+    cursor_location: Point<f64, Logical>,
+    default_cursor: &MemoryRenderBuffer,
 ) -> Result<RenderOutcome, Box<dyn std::error::Error>> {
     if !drm.active {
         return Ok(RenderOutcome::Idle);
@@ -153,7 +173,17 @@ fn render_drm(
         border_rect,
         &border_buffers,
     )?;
-    let elements = assemble(space_elements, &solids);
+    let cursor = cursor_element(renderer, cursor_status, cursor_location, default_cursor)?;
+    let mut elements = assemble(space_elements, &solids);
+    match cursor {
+        Some(CursorElement::Surface(element)) => {
+            elements.push(YimiRenderElements::Cursor(element));
+        }
+        Some(CursorElement::Default(element)) => {
+            elements.push(YimiRenderElements::Arrow(element));
+        }
+        None => {}
+    }
 
     let empty = {
         let result = drm_output
@@ -275,5 +305,64 @@ fn send_frame_callbacks(space: &Space<Window>, output: &Output, start_time: Inst
     let time = start_time.elapsed();
     for window in space.elements().cloned().collect::<Vec<_>>() {
         window.send_frame(output, time, None, |_, _| Some(output.clone()));
+    }
+}
+
+enum CursorElement {
+    Surface(WaylandSurfaceRenderElement<GlesRenderer>),
+    Default(MemoryRenderBufferRenderElement<GlesRenderer>),
+}
+
+fn cursor_element(
+    renderer: &mut GlesRenderer,
+    status: &CursorImageStatus,
+    location: Point<f64, Logical>,
+    default_cursor: &MemoryRenderBuffer,
+) -> Result<Option<CursorElement>, Box<dyn std::error::Error>> {
+    match status {
+        CursorImageStatus::Hidden => Ok(None),
+        CursorImageStatus::Named(_) => {
+            let element = MemoryRenderBufferRenderElement::from_buffer(
+                renderer,
+                Point::<f64, Physical>::from((location.x, location.y)),
+                default_cursor,
+                None,
+                None,
+                None,
+                Kind::Unspecified,
+            )
+            .map_err(|err| std::io::Error::other(format!("cursor import failed: {err:?}")))?;
+            Ok(Some(CursorElement::Default(element)))
+        }
+        CursorImageStatus::Surface(surface) => {
+            let hotspot = with_states(surface, |states| {
+                states
+                    .data_map
+                    .get::<CursorImageSurfaceData>()
+                    .and_then(|data| data.lock().ok().map(|data| data.hotspot))
+            })
+            .unwrap_or_default();
+            let origin = Point::<f64, Physical>::from((
+                location.x - f64::from(hotspot.x),
+                location.y - f64::from(hotspot.y),
+            ));
+            let element = with_states(surface, |states| {
+                WaylandSurfaceRenderElement::from_surface(
+                    renderer,
+                    surface,
+                    states,
+                    origin,
+                    1.0,
+                    Kind::Unspecified,
+                )
+            })
+            .map_err(|err| {
+                std::io::Error::other(format!("cursor surface import failed: {err:?}"))
+            })?;
+            match element {
+                Some(element) => Ok(Some(CursorElement::Surface(element))),
+                None => Ok(None),
+            }
+        }
     }
 }

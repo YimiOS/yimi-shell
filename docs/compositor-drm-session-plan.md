@@ -59,8 +59,8 @@ State（协议/窗口/工作区）
 
 - **真实 TTY 验收未做**：本机当前 niri 会话占用 seat/DRM master，`--drm` 打开
   `/dev/dri/card0` 会返回 `EAGAIN`；必须在空闲 VT 上手动验证 modeset、输入、VT 切换。
-- **指针光标未绘制**：键盘/点击/拖动已接入，但 DRM 后端还没有硬件或软件 cursor
-  plane，TTY 上鼠标不可见。这是下一个可用性阻塞项。
+- cursor 已接入软件光标（客户端 surface + 内置箭头回退）；硬件 cursor plane
+  仍是后续优化。
 - **多输出/热插拔/多 GPU 未做**：当前只取第一块 primary GPU 的第一个 connected
   connector；`UdevBackend` 只用于初始枚举，未做热插拔。
 - **XWayland/输入法/SSD** 仍未接入。

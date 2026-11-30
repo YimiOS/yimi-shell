@@ -15,9 +15,10 @@
 //! Placement follows Umbriel stacking: centered floating windows that shift
 //! diagonally only when they would completely cover a visible window.
 //! Interactive resize is implemented via xdg-shell resize requests. The DRM
-//! backend still needs a real TTY acceptance run and a cursor plane; SSD,
-//! XWayland and input methods are later slices.
+//! backend still needs a real TTY acceptance run; SSD, XWayland and input
+//! methods are later slices.
 
+mod cursor;
 mod drm;
 mod input;
 mod ipc;

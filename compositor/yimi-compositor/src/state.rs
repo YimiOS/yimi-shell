@@ -17,13 +17,14 @@ use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
         renderer::{
-            damage::OutputDamageTracker, element::solid::SolidColorBuffer, gles::GlesRenderer,
-            utils::on_commit_buffer_handler, Color32F, ImportDma,
+            damage::OutputDamageTracker, element::memory::MemoryRenderBuffer,
+            element::solid::SolidColorBuffer, gles::GlesRenderer, utils::on_commit_buffer_handler,
+            Color32F, ImportDma,
         },
         winit::WinitGraphicsBackend,
     },
     desktop::{layer_map_for_output, space::Space, LayerSurface, PopupKind, PopupManager, Window},
-    input::{Seat, SeatHandler, SeatState},
+    input::{pointer::CursorImageStatus, Seat, SeatHandler, SeatState},
     output::Output,
     reexports::{
         wayland_protocols::xdg::{
@@ -180,6 +181,12 @@ pub struct State {
 
     pub focused: Option<Window>,
     pub focused_layer: Option<LayerSurface>,
+    /// Cursor requested by the focused client. Named cursors use the built-in
+    /// arrow; surface cursors are rendered directly (DRM backend only).
+    pub cursor_status: CursorImageStatus,
+    /// Pointer position in output-logical coordinates.
+    pub cursor_location: Point<f64, Logical>,
+    pub default_cursor: MemoryRenderBuffer,
     pub ipc: crate::ipc::IpcHandle,
     pub next_window_id: u64,
     pub windows: Vec<ManagedWindow>,
@@ -258,6 +265,9 @@ impl State {
             _output_global: output_global,
             focused: None,
             focused_layer: None,
+            cursor_status: CursorImageStatus::default_named(),
+            cursor_location: Point::from((0.0, 0.0)),
+            default_cursor: crate::cursor::default_cursor_buffer(),
             ipc,
             next_window_id: 1,
             windows: Vec::new(),
@@ -1095,13 +1105,9 @@ impl SeatHandler for State {
         };
     }
 
-    fn cursor_image(
-        &mut self,
-        _seat: &Seat<Self>,
-        _image: smithay::input::pointer::CursorImageStatus,
-    ) {
-        // The nested winit window keeps the host cursor visible. Rendering
-        // client-selected cursor surfaces is M1 work.
+    fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+        self.cursor_status = image;
+        self.request_redraw();
     }
 }
 

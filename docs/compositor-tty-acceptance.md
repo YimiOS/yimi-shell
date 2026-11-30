@@ -85,7 +85,7 @@ compositor/run-drm.sh
 |---|------|----------|
 | 1 | modeset | 屏幕常亮、无花屏；日志的分辨率/刷新率与显示器一致 |
 | 2 | 键盘 | Terminal 可输入 `echo ok` 并回车出结果；Ctrl+C 在终端里生效 |
-| 3 | 焦点/置顶 | 点击 Terminal/Files 能切换焦点；焦点蓝边跟随 |
+| 3 | 焦点/置顶 | 点击 Terminal/Files 能切换焦点；焦点蓝边跟随；软件光标跟随 |
 | 4 | 拖动/缩放 | `Super+左键拖动` 移动窗口；`Super+右键拖动` 缩放；不漂移 |
 | 5 | 工作区 | `Super+1..4` 切换；`Super+Shift+左/右` 移窗口 |
 | 6 | Shell Panel | 顶部 36px Panel 出现：工作区/焦点标题/时钟/托盘 |
@@ -103,16 +103,30 @@ DRM session activated
 
 没有 `queue_frame failed`、`render failed`、swapchain 耗尽等错误。
 
-## 5. 指针的已知限制
+## 4.5 从 SDDM 手动切换（可选）
 
-当前 DRM 后端 **没有绘制光标**（无 cursor plane、无软件光标），鼠标位置和
-点击/拖动可用但不可见。这会明显影响第 3、4、8 项的人工判断。两种办法：
+不想每次切 TTY 时，可以把会话装进 SDDM：
 
-- 先用键盘操作（Tab/Enter/Super+Tab）完成窗口与 Shell 验收；或
-- 安装 `wev` 后，把 `--command wev` 加进一次运行，移动鼠标观察
-  `wl_pointer.motion` 坐标是否变化。
+```bash
+sudo ./session/install-compositor-session.sh
+```
 
-**cursor 是下一个里程碑**；在补上之前，不建议把 DRM session 设为默认。
+脚本只新增 `/usr/share/wayland-sessions/yimi-compositor.desktop`，**不改 SDDM
+默认会话**。注销后，在 SDDM 的会话菜单里选择 **Yimi Compositor** 登录。
+
+失败回退：`Ctrl+Alt+F2` 登录 TTY，`pkill yimi-compositor`，或重启后选择
+niri/Plasma；现有会话都没有被删除。
+
+## 5. 光标
+
+DRM 后端现在会绘制**软件光标**：
+
+- 客户端设置的 cursor surface（GTK/Qt 的文本、缩放、手型等）直接渲染；
+- 命名光标（Named）目前统一回退为内置箭头；
+- `Hidden` 时隐藏。
+
+验收时确认箭头跟随鼠标、热点在左上角；如果移动鼠标但光标不动，先看是否
+`cursor_status` 被设为 `Hidden`。硬件 cursor plane 仍是后续优化。
 
 ## 6. 常见失败
 

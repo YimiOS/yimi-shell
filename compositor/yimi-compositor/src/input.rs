@@ -246,6 +246,7 @@ impl State {
             output.loc.x as f64 + output.size.w as f64 / 2.0,
             output.loc.y as f64 + output.size.h as f64 / 2.0,
         ));
+        self.cursor_location = location;
         let serial = next_serial();
         if let Some(pointer) = self.seat.get_pointer() {
             pointer.motion(
@@ -263,6 +264,7 @@ impl State {
     }
 
     fn pointer_motion(&mut self, location: Point<f64, Logical>, time: u32) {
+        self.cursor_location = location;
         let serial = next_serial();
         let pointer = match self.seat.get_pointer() {
             Some(pointer) => pointer.clone(),

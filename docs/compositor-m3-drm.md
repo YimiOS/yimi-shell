@@ -19,9 +19,10 @@ TTY 上 modeset 并接收真实输入”：
 
 ```bash
 cd compositor
-cargo build -p yimi-compositor
+cargo build --release -p yimi-compositor
 # 在空闲 VT（不是当前 niri 会话）上：
-./target/debug/yimi-compositor --drm
+./target/release/yimi-compositor --drm
+# 或从 SDDM 会话菜单选择 Yimi Compositor（见 docs/compositor-tty-acceptance.md）
 ```
 
 `--drm` 失败时只打印原因并退出，不会改 SDDM/默认 session，也不会自动启动
@@ -54,8 +55,8 @@ yimi-compositor/src/
 
 ### 已知缺口
 
-- **没有 cursor plane/软件光标**：TTY 上指针不可见，但位置、点击、拖动、
-  Super+拖动/缩放都已在工作。下一个里程碑优先补。
+- cursor 已接入**软件光标**：客户端 cursor surface 直接渲染，命名光标回退为
+  内置箭头；硬件 cursor plane 仍是后续优化。
 - 只支持单 GPU、单输出、初始枚举；热插拔、多输出、多 GPU 后置。
 - libinput 的 suspend/resume 还没有显式调用；目前靠 `drm.active` 忽略暂停期间的输入。
 - XWayland、输入法、SSD、DRM lease、syncobj 后置。
