@@ -6,12 +6,19 @@
 //! cargo run -p yimi-compositor -- --command '/Applications/Files.mapp/bin/files'
 //! ```
 //!
-//! M1 adds layer-shell, a focus stack, four workspaces, maximize/restore and
-//! minimize. Placement follows Umbriel stacking: centered floating windows
-//! that shift diagonally only when they would completely cover a visible
-//! window. Interactive resize is implemented via xdg-shell resize requests.
-//! It still has no SSD, XWayland or input methods; those are the next slices.
+//! Two backends share all protocol/layout/IPC state:
+//!
+//! - the default nested winit backend, for development inside niri/Plasma;
+//! - `--drm`, which takes over DRM/KMS on the current TTY through libseat and
+//!   feeds libinput through the same input path.
+//!
+//! Placement follows Umbriel stacking: centered floating windows that shift
+//! diagonally only when they would completely cover a visible window.
+//! Interactive resize is implemented via xdg-shell resize requests. The DRM
+//! backend still needs a real TTY acceptance run and a cursor plane; SSD,
+//! XWayland and input methods are later slices.
 
+mod drm;
 mod input;
 mod ipc;
 mod layout;
@@ -28,8 +35,12 @@ use std::{
 
 use smithay::{
     backend::{
+        allocator::Format,
+        drm::{DrmDeviceNotifier, DrmEvent},
+        libinput::LibinputInputBackend,
         renderer::{gles::GlesRenderer, ImportDma, ImportMemWl},
-        winit,
+        session::{libseat::LibSeatSessionNotifier, Event as SessionEvent},
+        winit::{self, WinitEventLoop},
     },
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
@@ -45,6 +56,7 @@ use smithay::{
     wayland::dmabuf::DmabufState,
 };
 
+use render::RenderOutcome;
 use state::{BackendData, ClientState, State, WinitData};
 
 struct Options {
@@ -53,6 +65,8 @@ struct Options {
     commands: Vec<String>,
     width: f64,
     height: f64,
+    /// Take over DRM/KMS on the current TTY instead of opening a nested window.
+    drm: bool,
 }
 
 impl Default for Options {
@@ -63,17 +77,32 @@ impl Default for Options {
             commands: Vec::new(),
             width: 1280.0,
             height: 800.0,
+            drm: false,
         }
     }
 }
 
+/// Where the frame loop gets its events and presents frames.
+enum Runtime {
+    Winit(Box<WinitEventLoop>),
+    Drm(Box<DrmRuntime>),
+}
+
+struct DrmRuntime {
+    device_notifier: DrmDeviceNotifier,
+    session_notifier: LibSeatSessionNotifier,
+    libinput: LibinputInputBackend,
+}
+
 fn usage() -> &'static str {
-    "yimi-compositor — Smithay M1 nested compositor
+    "yimi-compositor — Smithay stacking compositor
 
 USAGE:
     yimi-compositor [OPTIONS]
 
 OPTIONS:
+    --drm               Take over DRM/KMS on the current TTY (libseat + libinput).
+                        Without this flag a nested winit window is opened.
     --socket <NAME>     Wayland socket name, or an absolute socket path.
                         Default: auto, e.g. wayland-3 under $XDG_RUNTIME_DIR
     --ipc-socket <PATH> Shell IPC socket. Default: $XDG_RUNTIME_DIR/yimi-compositor.sock
@@ -83,6 +112,10 @@ OPTIONS:
     --height <PX>       Nested window height (default: 800)
     -h, --help          Show this help
     -V, --version       Show the version
+
+BACKENDS:
+    nested (default)    Run inside an existing Wayland session.
+    --drm               Real session backend; requires a TTY seat and /dev/dri.
 
 SHORTCUTS:
     Alt+F4 / Super+Q    Close the focused window
@@ -127,6 +160,9 @@ fn parse_options() -> Result<Options, String> {
                     .parse()
                     .map_err(|_| "--width must be a number")?;
             }
+            "--drm" => {
+                options.drm = true;
+            }
             "--height" => {
                 options.height = args
                     .next()
@@ -157,40 +193,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_target(false)
         .init();
 
-    let attributes = WindowAttributes::default()
-        .with_title("Yimi Compositor (Smithay M1)")
-        .with_inner_size(LogicalSize::new(options.width, options.height));
-    let (mut backend, mut winit) = winit::init_from_attributes::<GlesRenderer>(attributes)?;
-    let output_size = backend.window_size();
-
-    let mode = Mode {
-        size: output_size,
-        refresh: 60_000,
-    };
-    let output = Output::new(
-        "winit".to_string(),
-        PhysicalProperties {
-            size: (0, 0).into(),
-            subpixel: Subpixel::Unknown,
-            make: "Yimi".into(),
-            model: "Winit".into(),
-        },
-    );
-    output.change_current_state(
-        Some(mode),
-        Some(Transform::Flipped180),
-        None,
-        Some((0, 0).into()),
-    );
-    output.set_preferred(mode);
-
-    let shm_formats = backend.renderer().shm_formats().collect::<Vec<_>>();
-    let dmabuf_formats = backend.renderer().dmabuf_formats();
-
-    let mut event_loop = EventLoop::try_new()?;
+    let mut event_loop: EventLoop<'static, State> = EventLoop::try_new()?;
     let display: Display<State> = Display::new()?;
     let mut display_handle = display.handle();
-
     let (listener, socket_name) = bind_socket(options.socket.as_deref())?;
 
     event_loop.handle().insert_source(
@@ -230,6 +235,85 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
 
+    // The backend owns output + renderer state. Everything after this point
+    // (protocol globals, IPC, layout) is shared by nesting and DRM sessions.
+    let (output, backend_data, runtime, shm_formats, dmabuf_formats) = if options.drm {
+        let backend = drm::init()?;
+        let drm::DrmBackend {
+            output,
+            data,
+            device_notifier,
+            session_notifier,
+            libinput,
+        } = backend;
+        let shm_formats = data.renderer.shm_formats().collect::<Vec<_>>();
+        let dmabuf_formats = data
+            .renderer
+            .dmabuf_formats()
+            .iter()
+            .copied()
+            .collect::<Vec<Format>>();
+        (
+            output,
+            BackendData::Drm(data),
+            Runtime::Drm(Box::new(DrmRuntime {
+                device_notifier,
+                session_notifier,
+                libinput,
+            })),
+            shm_formats,
+            dmabuf_formats,
+        )
+    } else {
+        let attributes = WindowAttributes::default()
+            .with_title("Yimi Compositor (Smithay stacking)")
+            .with_inner_size(LogicalSize::new(options.width, options.height));
+        let (mut backend, winit) = winit::init_from_attributes::<GlesRenderer>(attributes)?;
+        let output_size = backend.window_size();
+
+        let mode = Mode {
+            size: output_size,
+            refresh: 60_000,
+        };
+        let output = Output::new(
+            "winit".to_string(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Yimi".into(),
+                model: "Winit".into(),
+            },
+        );
+        output.change_current_state(
+            Some(mode),
+            Some(Transform::Flipped180),
+            None,
+            Some((0, 0).into()),
+        );
+        output.set_preferred(mode);
+
+        let shm_formats = backend.renderer().shm_formats().collect::<Vec<_>>();
+        let dmabuf_formats = backend
+            .renderer()
+            .dmabuf_formats()
+            .iter()
+            .copied()
+            .collect::<Vec<Format>>();
+        let damage_tracker =
+            smithay::backend::renderer::damage::OutputDamageTracker::from_output(&output);
+
+        (
+            output,
+            BackendData::Winit(WinitData {
+                backend,
+                damage_tracker,
+            }),
+            Runtime::Winit(Box::new(winit)),
+            shm_formats,
+            dmabuf_formats,
+        )
+    };
+
     let mut dmabuf_state = DmabufState::new();
     let dmabuf_global = dmabuf_state.create_global::<State>(&display_handle, dmabuf_formats);
 
@@ -244,13 +328,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| PathBuf::from(".run/yimi-compositor.sock"));
     let (ipc_sender, ipc_receiver) = channel();
     let ipc_handle = ipc::start(&ipc_path, ipc_sender)?;
-
-    let backend_data = BackendData::Winit(WinitData {
-        backend,
-        damage_tracker: smithay::backend::renderer::damage::OutputDamageTracker::from_output(
-            &output,
-        ),
-    });
 
     let mut state = State::new(
         display_handle.clone(),
@@ -271,45 +348,130 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         })?;
 
+    if options.drm {
+        // libinput reports relative motion; start the pointer where a user
+        // expects it instead of accumulating from (0, 0).
+        state.init_pointer();
+    }
+
     println!("WAYLAND_DISPLAY={socket_name}");
     println!("YIMI_COMPOSITOR_SOCKET={}", ipc_path.display());
-    println!(
-        "Yimi compositor ready; nested window {}x{}",
-        output_size.w, output_size.h
-    );
-    tracing::info!(socket = %state.socket_name, ?output_size, "compositor ready");
+    let size = match &state.backend_data {
+        BackendData::Drm(drm) => (i32::from(drm.mode.size().0), i32::from(drm.mode.size().1)),
+        BackendData::Winit(_) => match state.output.current_mode() {
+            Some(mode) => (mode.size.w, mode.size.h),
+            None => (0, 0),
+        },
+    };
+    println!("Yimi compositor ready; {}x{}", size.0, size.1);
+    tracing::info!(socket = %state.socket_name, size = ?size, "compositor ready");
 
     let mut children = spawn_commands(&options.commands, &socket_name);
     let mut frame_count: u64 = 0;
 
-    while state.running {
-        let status = winit.dispatch_new_events(|event| state.handle_winit_event(event));
-        if matches!(status, PumpStatus::Exit(_)) || !state.running {
-            break;
-        }
+    match runtime {
+        Runtime::Winit(mut winit) => {
+            while state.running {
+                let status = winit.dispatch_new_events(|event| state.handle_winit_event(event));
+                if matches!(status, PumpStatus::Exit(_)) || !state.running {
+                    break;
+                }
 
-        if state.redraw_needed {
-            state.redraw_needed = false;
-            match render::render(&mut state) {
-                Ok(true) => frame_count = frame_count.wrapping_add(1),
-                Ok(false) => {}
-                Err(err) => {
-                    tracing::error!(?err, "render failed");
+                if state.redraw_needed && !render_once(&mut state, &mut frame_count) {
+                    break;
+                }
+
+                if let Err(err) = event_loop.dispatch(Some(Duration::from_millis(20)), &mut state) {
+                    tracing::error!(?err, "event loop error");
+                    break;
+                }
+
+                state.space.refresh();
+                state.popups.cleanup();
+                if let Err(err) = display_handle.flush_clients() {
+                    tracing::error!(?err, "failed to flush clients");
                     break;
                 }
             }
         }
+        Runtime::Drm(runtime) => {
+            let DrmRuntime {
+                device_notifier,
+                session_notifier,
+                libinput,
+            } = *runtime;
 
-        if let Err(err) = event_loop.dispatch(Some(Duration::from_millis(20)), &mut state) {
-            tracing::error!(?err, "event loop error");
-            break;
-        }
+            event_loop.handle().insert_source(
+                device_notifier,
+                |event, _metadata, state: &mut State| match event {
+                    DrmEvent::VBlank(crtc) => {
+                        if let BackendData::Drm(drm) = &mut state.backend_data {
+                            if drm.crtc == crtc && drm.frame_pending {
+                                drm.frame_pending = false;
+                                if let Err(err) = drm.output.frame_submitted() {
+                                    tracing::warn!(?err, "failed to mark DRM frame submitted");
+                                }
+                            }
+                        }
+                    }
+                    DrmEvent::Error(err) => tracing::error!(?err, "DRM device error"),
+                },
+            )?;
 
-        state.space.refresh();
-        state.popups.cleanup();
-        if let Err(err) = display_handle.flush_clients() {
-            tracing::error!(?err, "failed to flush clients");
-            break;
+            event_loop.handle().insert_source(
+                session_notifier,
+                |event, _metadata, state: &mut State| {
+                    let BackendData::Drm(drm) = &mut state.backend_data else {
+                        return;
+                    };
+                    match event {
+                        SessionEvent::ActivateSession => {
+                            if let Err(err) = drm.manager.device_mut().activate(false) {
+                                tracing::error!(?err, "failed to activate DRM device");
+                            }
+                            drm.output.reset_buffers();
+                            drm.active = true;
+                            drm.frame_pending = false;
+                            state.redraw_needed = true;
+                            tracing::info!("DRM session activated");
+                        }
+                        SessionEvent::PauseSession => {
+                            drm.manager.device_mut().pause();
+                            drm.active = false;
+                            tracing::info!("DRM session paused");
+                        }
+                    }
+                },
+            )?;
+
+            event_loop.handle().insert_source(
+                libinput,
+                |event, _metadata, state: &mut State| {
+                    // Ignore input while the VT is switched away; libseat has
+                    // already revoked the devices.
+                    if matches!(&state.backend_data, BackendData::Drm(drm) if drm.active) {
+                        state.handle_input(event);
+                    }
+                },
+            )?;
+
+            while state.running {
+                if let Err(err) = event_loop.dispatch(Some(Duration::from_millis(16)), &mut state) {
+                    tracing::error!(?err, "event loop error");
+                    break;
+                }
+
+                if state.redraw_needed && !render_once(&mut state, &mut frame_count) {
+                    break;
+                }
+
+                state.space.refresh();
+                state.popups.cleanup();
+                if let Err(err) = display_handle.flush_clients() {
+                    tracing::error!(?err, "failed to flush clients");
+                    break;
+                }
+            }
         }
     }
 
@@ -319,6 +481,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let _ = child.wait();
     }
     Ok(())
+}
+
+/// Present one frame and translate the backend outcome into "keep rendering".
+fn render_once(state: &mut State, frame_count: &mut u64) -> bool {
+    state.redraw_needed = false;
+    match render::render(state) {
+        Ok(RenderOutcome::Presented) => {
+            *frame_count = frame_count.wrapping_add(1);
+            true
+        }
+        Ok(RenderOutcome::Idle) => true,
+        Ok(RenderOutcome::Deferred) => {
+            state.redraw_needed = true;
+            true
+        }
+        Err(err) => {
+            tracing::error!(?err, "render failed");
+            false
+        }
+    }
 }
 
 /// Bind the compositor socket. `WAYLAND_DISPLAY` may be either a name under

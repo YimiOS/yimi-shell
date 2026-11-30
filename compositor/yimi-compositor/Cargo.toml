@@ -7,13 +7,21 @@ rust-version.workspace = true
 description = "Yimi floating Wayland compositor (Smithay)"
 
 [dependencies]
-# 暂时不启用 udev/DRM/XWayland：M0 只跑 winit 嵌套后端。
+# 后端能力：winit 嵌套（开发/回退）+ DRM/KMS + libinput + libseat + udev（TTY 会话）。
+# XWayland 仍后置；后端在运行时用 --drm 选择。
 smithay = { version = "0.7.0", default-features = false, features = [
+  "backend_drm",
+  "backend_gbm",
+  "backend_libinput",
+  "backend_session_libseat",
+  "backend_udev",
   "backend_winit",
   "desktop",
   "renderer_gl",
   "wayland_frontend",
 ] }
+drm-fourcc = "2.2"
+rustix = { version = "1", features = ["fs"] }
 yimi-compositor-ipc = { path = "../yimi-compositor-ipc" }
 serde_json = "1"
 tracing = "0.1"

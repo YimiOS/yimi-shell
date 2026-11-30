@@ -1,13 +1,17 @@
-//! Rendering for the winit backend.
+//! Frame presentation for both backends.
 //!
-//! Rendering goes through `OutputDamageTracker`, which skips the swap chain when
-//! nothing changed. That is what keeps the idle loop cheap on the VM's software
-//! renderer; a naive full redraw every iteration would not meet the idle CPU bar.
+//! Rendering goes through `OutputDamageTracker` for winit and `DrmCompositor`
+//! for DRM; both skip the expensive path when nothing changed. The element
+//! assembly (space + focus border + drop-zone preview) is shared so the two
+//! backends cannot drift visually.
+
+use std::time::Instant;
 
 use smithay::{
     backend::renderer::{
         element::{
             solid::{SolidColorBuffer, SolidColorRenderElement},
+            surface::WaylandSurfaceRenderElement,
             Kind,
         },
         gles::GlesRenderer,
@@ -15,8 +19,10 @@ use smithay::{
     },
     desktop::{
         space::{space_render_elements, SpaceRenderElements},
-        Window,
+        Space, Window,
     },
+    output::Output,
+    utils::{Logical, Rectangle},
 };
 
 smithay::backend::renderer::element::render_elements! {
@@ -25,23 +31,36 @@ smithay::backend::renderer::element::render_elements! {
     Custom=&'a SolidColorRenderElement,
 }
 
-use crate::state::{BackendData, State, WindowMode};
+use crate::{
+    drm::DrmData,
+    state::{BackendData, SnapPreview, State, WindowMode, WinitData},
+};
+
+type YimiSpaceElement =
+    SpaceRenderElements<GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>;
 
 const CLEAR_COLOR: Color32F = Color32F::new(0.08, 0.09, 0.11, 1.0);
+const BORDER_COLOR: Color32F = Color32F::new(0.0, 0.32, 0.85, 0.75);
+const BORDER_THICKNESS: i32 = 2;
 
-/// Draw one frame if anything changed. Returns whether a buffer was submitted.
-pub fn render(state: &mut State) -> Result<bool, Box<dyn std::error::Error>> {
-    // A 2px TDesign-blue border around the focused floating window. It is a
-    // custom render element, so it does not participate in input or focus.
-    let border_rect = state.focused.as_ref().and_then(|window| {
-        let entry = state.managed(window)?;
-        if entry.mode == WindowMode::Fullscreen || entry.minimized {
-            return None;
-        }
-        let location = state.space.element_location(window)?;
-        Some(smithay::utils::Rectangle::new(location, window.bbox().size))
-    });
+/// Result of one presentation attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenderOutcome {
+    /// A frame was submitted.
+    Presented,
+    /// Nothing changed, or the backend is inactive.
+    Idle,
+    /// The backend is still waiting for the previous frame's vblank. The
+    /// caller should keep `redraw_needed` set and try again after the event.
+    Deferred,
+}
 
+/// Draw one frame if anything changed.
+pub fn render(state: &mut State) -> Result<RenderOutcome, Box<dyn std::error::Error>> {
+    let border_rect = focused_border_rect(state);
+
+    // Split the state so the backend data can be borrowed mutably while the
+    // space/output/preview are borrowed immutably.
     let State {
         backend_data,
         space,
@@ -51,85 +70,38 @@ pub fn render(state: &mut State) -> Result<bool, Box<dyn std::error::Error>> {
         ..
     } = state;
 
-    let BackendData::Winit(winit) = backend_data;
+    match backend_data {
+        BackendData::Winit(winit) => {
+            render_winit(winit, space, output, start_time, snap_preview, border_rect)
+        }
+        BackendData::Drm(drm) => {
+            render_drm(drm, space, output, start_time, snap_preview, border_rect)
+        }
+    }
+}
 
+fn render_winit(
+    winit: &mut WinitData,
+    space: &Space<Window>,
+    output: &Output,
+    start_time: &Instant,
+    preview: &Option<SnapPreview>,
+    border_rect: Option<Rectangle<i32, Logical>>,
+) -> Result<RenderOutcome, Box<dyn std::error::Error>> {
     let age = winit.backend.buffer_age().unwrap_or(0);
+    let border_buffers = border_rect.map(border_buffers).unwrap_or_default();
 
+    let (renderer, mut framebuffer) = winit.backend.bind()?;
+    let (space_elements, solids) = frame_parts(
+        renderer,
+        space,
+        output,
+        preview,
+        border_rect,
+        &border_buffers,
+    )?;
+    let elements = assemble(space_elements, &solids);
     let damage = {
-        let (renderer, mut framebuffer) = winit.backend.bind()?;
-        let space_elements =
-            space_render_elements::<GlesRenderer, Window, _>(renderer, [&*space], output, 1.0)?;
-        let preview = snap_preview.as_ref().map(|preview| {
-            SolidColorRenderElement::from_buffer(
-                &preview.buffer,
-                (preview.location.x, preview.location.y),
-                1.0,
-                1.0,
-                Kind::Unspecified,
-            )
-        });
-        let border_color = Color32F::new(0.0, 0.32, 0.85, 0.75);
-        let mut border_buffers = Vec::new();
-        if let Some(rect) = border_rect {
-            let w = rect.size.w.max(1);
-            let h = rect.size.h.max(1);
-            let thickness = 2;
-            border_buffers.push(SolidColorBuffer::new((w, thickness), border_color));
-            border_buffers.push(SolidColorBuffer::new((w, thickness), border_color));
-            border_buffers.push(SolidColorBuffer::new(
-                (thickness, (h - 2 * thickness).max(1)),
-                border_color,
-            ));
-            border_buffers.push(SolidColorBuffer::new(
-                (thickness, (h - 2 * thickness).max(1)),
-                border_color,
-            ));
-        }
-        let border_elements = if border_buffers.is_empty() {
-            Vec::new()
-        } else {
-            let rect = border_rect.expect("border buffers imply a rect");
-            vec![
-                SolidColorRenderElement::from_buffer(
-                    &border_buffers[0],
-                    (rect.loc.x, rect.loc.y),
-                    1.0,
-                    1.0,
-                    Kind::Unspecified,
-                ),
-                SolidColorRenderElement::from_buffer(
-                    &border_buffers[1],
-                    (rect.loc.x, rect.loc.y + rect.size.h - 2),
-                    1.0,
-                    1.0,
-                    Kind::Unspecified,
-                ),
-                SolidColorRenderElement::from_buffer(
-                    &border_buffers[2],
-                    (rect.loc.x, rect.loc.y + 2),
-                    1.0,
-                    1.0,
-                    Kind::Unspecified,
-                ),
-                SolidColorRenderElement::from_buffer(
-                    &border_buffers[3],
-                    (rect.loc.x + rect.size.w - 2, rect.loc.y + 2),
-                    1.0,
-                    1.0,
-                    Kind::Unspecified,
-                ),
-            ]
-        };
-        let mut elements: Vec<YimiRenderElements<'_, GlesRenderer, _>> = Vec::with_capacity(
-            space_elements.len() + usize::from(preview.is_some()) + border_elements.len(),
-        );
-        elements.extend(space_elements.into_iter().map(YimiRenderElements::Space));
-        if let Some(preview) = preview.as_ref() {
-            elements.push(YimiRenderElements::Custom(preview));
-        }
-        for border in &border_elements {
-            elements.push(YimiRenderElements::Custom(border));
-        }
         let result = winit.damage_tracker.render_output(
             renderer,
             &mut framebuffer,
@@ -139,17 +111,169 @@ pub fn render(state: &mut State) -> Result<bool, Box<dyn std::error::Error>> {
         )?;
         result.damage.cloned()
     };
+    drop(framebuffer);
 
     let Some(damage) = damage else {
-        return Ok(false);
+        return Ok(RenderOutcome::Idle);
     };
 
     // Let clients know they can draw their next frame before we block in submit.
+    send_frame_callbacks(space, output, *start_time);
+    winit.backend.submit(Some(&damage))?;
+    Ok(RenderOutcome::Presented)
+}
+
+fn render_drm(
+    drm: &mut DrmData,
+    space: &Space<Window>,
+    output: &Output,
+    start_time: &Instant,
+    preview: &Option<SnapPreview>,
+    border_rect: Option<Rectangle<i32, Logical>>,
+) -> Result<RenderOutcome, Box<dyn std::error::Error>> {
+    if !drm.active {
+        return Ok(RenderOutcome::Idle);
+    }
+    if drm.frame_pending {
+        return Ok(RenderOutcome::Deferred);
+    }
+
+    let border_buffers = border_rect.map(border_buffers).unwrap_or_default();
+    let DrmData {
+        output: drm_output,
+        renderer,
+        ..
+    } = drm;
+
+    let (space_elements, solids) = frame_parts(
+        renderer,
+        space,
+        output,
+        preview,
+        border_rect,
+        &border_buffers,
+    )?;
+    let elements = assemble(space_elements, &solids);
+
+    let empty = {
+        let result = drm_output
+            .render_frame(
+                renderer,
+                &elements,
+                CLEAR_COLOR,
+                DrmData::render_frame_flags(),
+            )
+            .map_err(|err| std::io::Error::other(format!("DRM render failed: {err:?}")))?;
+        result.is_empty
+    };
+    if empty {
+        return Ok(RenderOutcome::Idle);
+    }
+
+    drm_output
+        .queue_frame(())
+        .map_err(|err| std::io::Error::other(format!("DRM queue_frame failed: {err:?}")))?;
+    drm.frame_pending = true;
+    send_frame_callbacks(space, output, *start_time);
+    Ok(RenderOutcome::Presented)
+}
+
+fn focused_border_rect(state: &State) -> Option<Rectangle<i32, Logical>> {
+    let window = state.focused.as_ref()?;
+    let entry = state.managed(window)?;
+    if entry.mode == WindowMode::Fullscreen || entry.minimized {
+        return None;
+    }
+    let location = state.space.element_location(window)?;
+    Some(Rectangle::new(location, window.bbox().size))
+}
+
+fn border_buffers(rect: Rectangle<i32, Logical>) -> Vec<SolidColorBuffer> {
+    let w = rect.size.w.max(1);
+    let h = rect.size.h.max(1);
+    let inner = (BORDER_THICKNESS, (h - 2 * BORDER_THICKNESS).max(1));
+    vec![
+        SolidColorBuffer::new((w, BORDER_THICKNESS), BORDER_COLOR),
+        SolidColorBuffer::new((w, BORDER_THICKNESS), BORDER_COLOR),
+        SolidColorBuffer::new(inner, BORDER_COLOR),
+        SolidColorBuffer::new(inner, BORDER_COLOR),
+    ]
+}
+
+fn frame_parts(
+    renderer: &mut GlesRenderer,
+    space: &Space<Window>,
+    output: &Output,
+    preview: &Option<SnapPreview>,
+    border_rect: Option<Rectangle<i32, Logical>>,
+    border_buffers: &[SolidColorBuffer],
+) -> Result<(Vec<YimiSpaceElement>, Vec<SolidColorRenderElement>), Box<dyn std::error::Error>> {
+    let space_elements =
+        space_render_elements::<GlesRenderer, Window, _>(renderer, [space], output, 1.0)?;
+
+    let mut solids = Vec::new();
+    if let Some(preview) = preview.as_ref() {
+        solids.push(SolidColorRenderElement::from_buffer(
+            &preview.buffer,
+            (preview.location.x, preview.location.y),
+            1.0,
+            1.0,
+            Kind::Unspecified,
+        ));
+    }
+
+    if let Some(rect) = border_rect {
+        if border_buffers.len() == 4 {
+            solids.push(SolidColorRenderElement::from_buffer(
+                &border_buffers[0],
+                (rect.loc.x, rect.loc.y),
+                1.0,
+                1.0,
+                Kind::Unspecified,
+            ));
+            solids.push(SolidColorRenderElement::from_buffer(
+                &border_buffers[1],
+                (rect.loc.x, rect.loc.y + rect.size.h - BORDER_THICKNESS),
+                1.0,
+                1.0,
+                Kind::Unspecified,
+            ));
+            solids.push(SolidColorRenderElement::from_buffer(
+                &border_buffers[2],
+                (rect.loc.x, rect.loc.y + BORDER_THICKNESS),
+                1.0,
+                1.0,
+                Kind::Unspecified,
+            ));
+            solids.push(SolidColorRenderElement::from_buffer(
+                &border_buffers[3],
+                (
+                    rect.loc.x + rect.size.w - BORDER_THICKNESS,
+                    rect.loc.y + BORDER_THICKNESS,
+                ),
+                1.0,
+                1.0,
+                Kind::Unspecified,
+            ));
+        }
+    }
+
+    Ok((space_elements, solids))
+}
+
+fn assemble<'a>(
+    space_elements: Vec<YimiSpaceElement>,
+    solids: &'a [SolidColorRenderElement],
+) -> Vec<YimiRenderElements<'a, GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>> {
+    let mut elements = Vec::with_capacity(space_elements.len() + solids.len());
+    elements.extend(space_elements.into_iter().map(YimiRenderElements::Space));
+    elements.extend(solids.iter().map(YimiRenderElements::Custom));
+    elements
+}
+
+fn send_frame_callbacks(space: &Space<Window>, output: &Output, start_time: Instant) {
     let time = start_time.elapsed();
     for window in space.elements().cloned().collect::<Vec<_>>() {
         window.send_frame(output, time, None, |_, _| Some(output.clone()));
     }
-
-    winit.backend.submit(Some(&damage))?;
-    Ok(true)
 }

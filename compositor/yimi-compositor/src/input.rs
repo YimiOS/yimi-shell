@@ -9,7 +9,7 @@ use smithay::{
     backend::{
         input::{
             AbsolutePositionEvent, Axis, Event, InputBackend, InputEvent, KeyState,
-            KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+            KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
         },
         winit::WinitEvent,
     },
@@ -30,6 +30,23 @@ pub const BTN_RIGHT: u32 = 0x111;
 
 pub fn next_serial() -> smithay::utils::Serial {
     SERIAL_COUNTER.next_serial()
+}
+
+/// Keep a pointer location inside the output's logical geometry.
+fn clamp_pointer(
+    location: Point<f64, Logical>,
+    output: Rectangle<i32, Logical>,
+) -> Point<f64, Logical> {
+    Point::from((
+        location.x.clamp(
+            output.loc.x as f64,
+            (output.loc.x + output.size.w - 1) as f64,
+        ),
+        location.y.clamp(
+            output.loc.y as f64,
+            (output.loc.y + output.size.h - 1) as f64,
+        ),
+    ))
 }
 
 impl State {
@@ -74,6 +91,7 @@ impl State {
             InputEvent::PointerMotionAbsolute { event } => {
                 self.on_pointer_motion_absolute::<B>(event)
             }
+            InputEvent::PointerMotion { event } => self.on_pointer_motion::<B>(event),
             InputEvent::PointerButton { event } => self.on_pointer_button::<B>(event),
             InputEvent::PointerAxis { event } => self.on_pointer_axis::<B>(event),
             _ => {}
@@ -200,8 +218,52 @@ impl State {
         let output_geometry = self.output_geometry();
         let location =
             event.position_transformed(output_geometry.size) + output_geometry.loc.to_f64();
-        let serial = next_serial();
         let time = event.time_msec();
+        self.pointer_motion(location, time);
+    }
+
+    /// Relative motion is what a real mouse/trackpad reports through libinput.
+    /// The nested backend only sends absolute motion, so this path is what makes
+    /// the DRM session usable.
+    fn on_pointer_motion<B: InputBackend>(&mut self, event: B::PointerMotionEvent) {
+        let time = event.time_msec();
+        let current = match self.seat.get_pointer() {
+            Some(pointer) => pointer.current_location(),
+            None => return,
+        };
+        let location = clamp_pointer(
+            Point::from((current.x + event.delta_x(), current.y + event.delta_y())),
+            self.output_geometry(),
+        );
+        self.pointer_motion(location, time);
+    }
+
+    /// Initialise the pointer at the output centre so the first relative
+    /// movement does not start from the top-left corner.
+    pub fn init_pointer(&mut self) {
+        let output = self.output_geometry();
+        let location = Point::from((
+            output.loc.x as f64 + output.size.w as f64 / 2.0,
+            output.loc.y as f64 + output.size.h as f64 / 2.0,
+        ));
+        let serial = next_serial();
+        if let Some(pointer) = self.seat.get_pointer() {
+            pointer.motion(
+                self,
+                None,
+                &MotionEvent {
+                    location,
+                    serial,
+                    time: 0,
+                },
+            );
+            pointer.frame(self);
+        }
+        self.request_redraw();
+    }
+
+    fn pointer_motion(&mut self, location: Point<f64, Logical>, time: u32) {
+        let serial = next_serial();
         let pointer = match self.seat.get_pointer() {
             Some(pointer) => pointer.clone(),
             None => return,
@@ -581,5 +643,30 @@ impl State {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pointer_stays_inside_output() {
+        let output: Rectangle<i32, Logical> = Rectangle::new((0, 0).into(), (1920, 1080).into());
+        let inside = clamp_pointer(Point::from((400.0, 300.0)), output);
+        assert_eq!(inside, Point::from((400.0, 300.0)));
+    }
+
+    #[test]
+    fn pointer_is_clamped_to_edges() {
+        let output: Rectangle<i32, Logical> = Rectangle::new((100, 50).into(), (800, 600).into());
+        assert_eq!(
+            clamp_pointer(Point::from((0.0, 0.0)), output),
+            Point::from((100.0, 50.0))
+        );
+        assert_eq!(
+            clamp_pointer(Point::from((5000.0, 5000.0)), output),
+            Point::from((899.0, 649.0))
+        );
     }
 }

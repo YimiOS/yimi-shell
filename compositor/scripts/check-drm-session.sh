@@ -42,6 +42,7 @@ else
 fi
 
 printf '%s\n' '-- notes --'
-say "status" "preflight only; yimi-compositor has no DRM backend yet"
-say "next" "implement DRM/udev/libseat/libinput, then add session/yimi-compositor.desktop"
+say "status" "DRM backend implemented; run from a free VT: yimi-compositor --drm"
+say "note" "a running niri/Plasma session owns the seat; --drm will exit with EAGAIN"
+say "next" "TTY acceptance, then add session/yimi-compositor.desktop"
 exit "$fail"

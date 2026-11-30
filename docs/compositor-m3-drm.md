@@ -1,0 +1,80 @@
+# Yimi compositor M3：DRM/KMS 单输出后端
+
+> 2026-11-30。代码已落地，编译/测试/clippy 通过；**真实 TTY 验收仍待执行**。
+> 当前会话仍是 niri + yimi-shell，`session/yimi-compositor.desktop` 尚未添加。
+
+## 范围
+
+第一个真正的会话后端，目标不是功能齐全，而是把“只能嵌套运行”变成“能在空闲
+TTY 上 modeset 并接收真实输入”：
+
+- libseat 打开 seat 与会话、处理 pause/activate；
+- udev 枚举第一块 primary GPU；
+- 自带 connector/encoder/crtc/mode 扫描（不引入 `smithay-drm-extras`）；
+- GBM + EGL/GLES 渲染器，`DrmOutputManager` + `DrmCompositor` 单输出扫描输出；
+- libinput 键盘、绝对指针、**相对指针**（真实鼠标/触摸板）走现有输入路径；
+- 已有 stacking/layout/layer-shell/IPC 完全复用，协议层不感知后端。
+
+## 运行
+
+```bash
+cd compositor
+cargo build -p yimi-compositor
+# 在空闲 VT（不是当前 niri 会话）上：
+./target/debug/yimi-compositor --drm
+```
+
+`--drm` 失败时只打印原因并退出，不会改 SDDM/默认 session，也不会自动启动
+yimi-shell。嵌套开发路径保持默认：
+
+```bash
+cargo run -p yimi-compositor -- --width 1280 --height 800
+```
+
+## 关键实现
+
+```text
+yimi-compositor/src/
+  drm.rs      LibSeatSession + UdevBackend + connector scan + Gbm/DrmOutputManager
+              + LibinputInputBackend；DrmData 持 manager/output/renderer
+  render.rs   render() 按 BackendData 分支；frame_parts() 共用 Space/边框/预览元素
+  state.rs    BackendData::{Winit,Drm}；dmabuf 导入按后端选择 renderer
+  input.rs    libinput 相对/绝对 motion → 同一 pointer_motion()；
+              init_pointer() 把指针放在输出中心
+  main.rs     --drm 选择后端；DRM 事件源：vblank、session、libinput
+```
+
+### 帧调度
+
+- `DrmCompositor::render_frame` 之后 `queue_frame`；在下一次 vblank 前不再渲染。
+- `RenderOutcome::Deferred` 保留 `redraw_needed`，避免 swapchain 被耗尽。
+- vblank 到达后 `frame_submitted()` 释放缓冲，并清 `frame_pending`。
+- VT 切走：`DrmDevice::pause()` + 停止渲染；切回：`activate(false)` +
+  `reset_buffers()` + 重绘。
+
+### 已知缺口
+
+- **没有 cursor plane/软件光标**：TTY 上指针不可见，但位置、点击、拖动、
+  Super+拖动/缩放都已在工作。下一个里程碑优先补。
+- 只支持单 GPU、单输出、初始枚举；热插拔、多输出、多 GPU 后置。
+- libinput 的 suspend/resume 还没有显式调用；目前靠 `drm.active` 忽略暂停期间的输入。
+- XWayland、输入法、SSD、DRM lease、syncobj 后置。
+
+## 已验证
+
+- `cargo check --workspace`、`cargo test --workspace`（16 tests）、
+  `cargo clippy --workspace --all-targets -- -D warnings` 通过。
+- winit 嵌套回归：在真实 niri 会话启动，输出 `Yimi compositor ready; 940x916`，
+  客户端 window 正常创建，截图无异常。
+- `--drm` 失败回退：当前 niri 占用 seat 时打开 `/dev/dri/card0` 返回 `EAGAIN`，
+  进程打印原因后以 1 退出，不触碰当前会话。
+
+## TTY 验收清单（待人工）
+
+1. 切到空闲 VT，运行 `yimi-compositor --drm`，确认日志选中 connector/mode，
+   屏幕出现 0x14181c 背景。
+2. 启动终端/文件/浏览器，确认键盘、鼠标移动、点击聚焦、拖动、Super+拖动/缩放。
+3. 启动 `yimi-shell`，确认 Panel/Dock、layer-shell exclusive zone、IPC 正常。
+4. VT 切走再切回，确认画面恢复、输入恢复、无 swapchain 错误。
+5. 退出合成器后回到原 TTY，niri 会话仍可登录。
+6. 验收通过后再添加 `session/yimi-compositor.desktop`，默认 session 暂不改。

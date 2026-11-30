@@ -139,10 +139,12 @@ pub struct WinitData {
     pub damage_tracker: OutputDamageTracker,
 }
 
-/// Output backend. The DRM variant will be added next to `Winit`; keeping the
-/// enum here means protocol/window state does not know which backend is active.
+/// Output backend. Protocol/window state never matches on the variant except
+/// for the two backend-specific operations: presenting a frame and importing a
+/// dmabuf. That is what keeps the layout and IPC code backend agnostic.
 pub enum BackendData {
     Winit(WinitData),
+    Drm(crate::drm::DrmData),
 }
 
 #[derive(Default)]
@@ -1135,6 +1137,7 @@ impl DmabufHandler for State {
                 .renderer()
                 .import_dmabuf(&dmabuf, None)
                 .is_ok(),
+            BackendData::Drm(drm) => drm.renderer.import_dmabuf(&dmabuf, None).is_ok(),
         };
         if imported {
             let _ = notifier.successful::<Self>();
