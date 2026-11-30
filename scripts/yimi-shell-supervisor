@@ -9,6 +9,17 @@ STATE="${XDG_STATE_HOME:-$HOME/.local/state}/yimi"
 LOG="$STATE/shell.log"
 mkdir -p "$STATE" 2>/dev/null || true
 
+# 单实例：同一用户会话只允许一个 supervisor。第二个（例如旧会话残留）
+# 直接退出，避免两个 supervisor 轮流拉起 GtkApplication 触发 activate。
+LOCK="${XDG_RUNTIME_DIR:-/tmp}/yimi-shell-supervisor.lock"
+exec 9>"$LOCK" 2>/dev/null || true
+if command -v flock >/dev/null 2>&1 && ! flock -n 9; then
+    printf '[supervisor] %s another supervisor holds %s, exit\n' \
+        "$(date '+%F %T')" "$LOCK" >> "$LOG"
+    exit 0
+fi
+trap 'exit 0' TERM INT
+
 rotate() {
     [ -f "$LOG" ] || return 0
     size=$(wc -c < "$LOG" 2>/dev/null || echo 0)
@@ -23,6 +34,10 @@ while :; do
     printf '[supervisor] %s start: %s\n' "$(date '+%F %T')" "$*" >> "$LOG"
     "$@" >> "$LOG" 2>&1
     code=$?
+    if [ "$code" -eq 0 ]; then
+        printf '[supervisor] %s exit=0，停止（不再重启）\n' "$(date '+%F %T')" >> "$LOG"
+        exit 0
+    fi
     printf '[supervisor] %s exit=%s，%ss 后重启\n' "$(date '+%F %T')" "$code" "$delay" >> "$LOG"
     sleep "$delay"
     # 连续崩溃时退避到 30s，避免刷爆日志。

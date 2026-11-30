@@ -8,7 +8,7 @@
 //! 与合成器、系统状态、托盘有关的逻辑都在 `yimi-shell-core`；
 //! 这里只做 GTK 组装，不直接调用 `niri msg`/`wpctl` 之类的子进程。
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -39,14 +39,17 @@ fn main() -> glib::ExitCode {
     // 不会在同一个会话里叠出第二块 Panel/Dock。
     let app = gtk::Application::builder().application_id(APP_ID).build();
 
-    // 第二个实例只会触发 activate；已经建过 surface 就把现有窗口重新 present，
-    // 不叠出第二块 Panel/Dock。
+    // 第二个实例只会触发 activate；只重新 present Panel/Dock，
+    // 绝不能遍历 app.windows()，否则会把两个 overlay 和菜单窗口一起弹出来。
     let built = Rc::new(Cell::new(false));
+    let surfaces: Rc<RefCell<Option<(gtk::Window, gtk::Window)>>> =
+        Rc::new(RefCell::new(None));
 
     app.connect_activate(move |app| {
         if built.replace(true) {
-            for window in app.windows() {
-                window.present();
+            if let Some((panel, dock)) = surfaces.borrow().as_ref() {
+                panel.present();
+                dock.present();
             }
             return;
         }
@@ -59,6 +62,7 @@ fn main() -> glib::ExitCode {
         let tray_menu = TrayMenu::build();
         let dock = dock::build(app, Arc::clone(&client));
         let panel = panel::build(app, client, overlays, tray_menu, bus);
+        surfaces.replace(Some((panel.clone(), dock.clone())));
 
         // 两个常驻 surface 都 map 之后才算启动完成；指标直接打到 stdout，便于录制。
         let mapped = Rc::new(Cell::new(0u32));
