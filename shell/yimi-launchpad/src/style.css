@@ -1,3 +1,8 @@
+.lp-tile,
+.lp-back {
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
 window.launchpad-window {
   background-color: rgba(24, 24, 24, 0.82);
 }

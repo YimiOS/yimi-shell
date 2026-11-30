@@ -1,3 +1,7 @@
+.search-row {
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
 window.search-window {
   background-color: transparent;
 }

@@ -11,12 +11,20 @@ mkdir -p "$STATE" 2>/dev/null || true
 
 # 单实例：同一用户会话只允许一个 supervisor。第二个（例如旧会话残留）
 # 直接退出，避免两个 supervisor 轮流拉起 GtkApplication 触发 activate。
+#
+# 用 flock 的 -o/--close 再 exec 子进程：锁由外层 flock 持有，锁 fd 不会
+# 被 supervisor/Shell/Launcher/Search 继承；否则这些子进程会一直占着锁，
+# 旧 supervisor 退出后新 supervisor 永远起不来。
 LOCK="${XDG_RUNTIME_DIR:-/tmp}/yimi-shell-supervisor.lock"
-exec 9>"$LOCK" 2>/dev/null || true
-if command -v flock >/dev/null 2>&1 && ! flock -n 9; then
-    printf '[supervisor] %s another supervisor holds %s, exit\n' \
-        "$(date '+%F %T')" "$LOCK" >> "$LOG"
-    exit 0
+if [ "${YIMI_SUPERVISOR_LOCKED:-0}" != 1 ] && command -v flock >/dev/null 2>&1; then
+    flock -n -o "$LOCK" env YIMI_SUPERVISOR_LOCKED=1 "$0" "$@"
+    code=$?
+    if [ "$code" -eq 1 ]; then
+        printf '[supervisor] %s another supervisor holds %s, exit\n' \
+            "$(date '+%F %T')" "$LOCK" >> "$LOG"
+        exit 0
+    fi
+    exit "$code"
 fi
 trap 'exit 0' TERM INT
 

@@ -6,6 +6,18 @@
 @define-color tdesign_warning #e37318;
 @define-color tdesign_error #d54941;
 
+.workspace,
+.dock-button,
+.menu-button,
+.tray-button,
+.indicator-button,
+.panel-icon-button,
+.card-button,
+.card-action,
+.tray-menu-item {
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
 window.panel-window,
 window.dock-window {
   background-color: transparent;
@@ -14,6 +26,7 @@ window.dock-window {
 .panel {
   background-color: rgba(31, 31, 31, 0.96);
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.35);
   padding: 0 12px;
   color: rgba(255, 255, 255, 0.90);
   font-size: 13px;
