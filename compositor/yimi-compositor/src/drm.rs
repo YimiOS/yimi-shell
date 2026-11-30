@@ -128,7 +128,7 @@ pub fn init() -> Result<DrmBackend, Box<dyn Error>> {
     }
     let Some((node, fd)) = opened else {
         return Err(io::Error::other(
-            "could not open any DRM primary node; another compositor may still own this seat              (run yimi-compositor --drm from a free VT)",
+            "could not open any DRM primary node; another compositor may still own this seat (run yimi-compositor --drm from a free VT)",
         )
         .into());
     };
