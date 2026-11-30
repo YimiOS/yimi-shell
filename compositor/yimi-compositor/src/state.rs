@@ -113,6 +113,16 @@ pub struct MoveState {
     pub button: u32,
 }
 
+/// A compositor-owned interactive resize.
+#[derive(Debug, Clone)]
+pub struct ResizeState {
+    pub window: Window,
+    pub start_pointer: Point<f64, Logical>,
+    pub initial: Rectangle<i32, Logical>,
+    pub edges: xdg_toplevel::ResizeEdge,
+    pub button: u32,
+}
+
 pub struct BackendData {
     pub backend: WinitGraphicsBackend<GlesRenderer>,
     pub damage_tracker: OutputDamageTracker,
@@ -161,6 +171,7 @@ pub struct State {
     pub pending_placements: Vec<(Window, usize)>,
     pub press: Option<PressState>,
     pub moving: Option<MoveState>,
+    pub resizing: Option<ResizeState>,
     /// Set by input/commit/layout changes; the main loop only touches EGL when
     /// this is true. Binding the renderer every millisecond is what made the
     /// first M0 build idle at ~27% CPU on llvmpipe.
@@ -241,6 +252,7 @@ impl State {
             pending_placements: Vec::new(),
             press: None,
             moving: None,
+            resizing: None,
             redraw_needed: true,
             start_time: Instant::now(),
         }

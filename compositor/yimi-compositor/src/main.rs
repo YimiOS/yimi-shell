@@ -9,8 +9,8 @@
 //! M1 adds layer-shell, a focus stack, four workspaces, maximize/restore and
 //! minimize. Placement follows Umbriel stacking: centered floating windows
 //! that shift diagonally only when they would completely cover a visible
-//! window. It still has no SSD, interactive resize, XWayland or input methods;
-//! those are the next slices.
+//! window. Interactive resize is implemented via xdg-shell resize requests.
+//! It still has no SSD, XWayland or input methods; those are the next slices.
 
 mod input;
 mod ipc;

@@ -1,9 +1,9 @@
-//! Floating placement rules (M0/M1).
+//! Stacking placement rules.
 //!
-//! The cascade stays deliberately simple: every new window is centered on the
-//! output and then offset by a fixed step from the previous window. Keeping
-//! this a pure function makes the behavior unit-testable without a Wayland
-//! client or a renderer.
+//! Behavior reference: Umbriel stacking. New windows are centered and only
+//! shift diagonally when they would completely cover another visible window.
+//! Pure functions keep the behavior unit-testable without a Wayland client or
+//! renderer.
 
 use smithay::utils::{Logical, Point, Rectangle, Size};
 
@@ -12,37 +12,11 @@ pub const CASCADE_INDEX_WRAP: usize = 8;
 
 /// Where a newly mapped window should appear before its first buffer is
 /// committed. The real size is unknown at this point, so aim at the output
-/// center and let [`cascade_position`] refine the position on the first commit.
+/// center and let [`stacking_position`] refine the position on the first commit.
 pub fn initial_position(output: Rectangle<i32, Logical>) -> Point<i32, Logical> {
     Point::from((
         output.loc.x + output.size.w / 2,
         output.loc.y + output.size.h / 2,
-    ))
-}
-
-/// Center a window on `output`, then apply a cascade offset.
-///
-/// The result is always fully inside `output` when the window is not larger than
-/// the output. Windows larger than the output are pinned to its top-left corner
-/// so their title bar remains reachable.
-pub fn cascade_position(
-    output: Rectangle<i32, Logical>,
-    window_size: Size<i32, Logical>,
-    index: usize,
-    step: i32,
-) -> Point<i32, Logical> {
-    let step = step.max(0);
-    let offset = (index % CASCADE_INDEX_WRAP) as i32 * step;
-
-    let max_x = output.loc.x + (output.size.w - window_size.w).max(0);
-    let max_y = output.loc.y + (output.size.h - window_size.h).max(0);
-
-    let centered_x = output.loc.x + (output.size.w - window_size.w) / 2;
-    let centered_y = output.loc.y + (output.size.h - window_size.h) / 2;
-
-    Point::from((
-        (centered_x + offset).clamp(output.loc.x, max_x),
-        (centered_y + offset).clamp(output.loc.y, max_y),
     ))
 }
 
@@ -116,6 +90,57 @@ pub fn drag_position(
     (initial_location.to_f64() + (current_pointer - start_pointer)).to_i32_round()
 }
 
+/// Interactive resize geometry for a floating window.
+///
+/// `edges` are booleans for left/right/top/bottom; the caller passes the
+/// xdg-shell ResizeEdge bits. The opposite edge stays fixed, and the result is
+/// clamped to a minimum size so a client can never be configured to 0x0.
+pub fn resize_geometry(
+    initial: Rectangle<i32, Logical>,
+    delta: Point<f64, Logical>,
+    left: bool,
+    right: bool,
+    top: bool,
+    bottom: bool,
+    min: Size<i32, Logical>,
+) -> (Point<i32, Logical>, Size<i32, Logical>) {
+    let dx = delta.x.round() as i32;
+    let dy = delta.y.round() as i32;
+
+    let mut x = initial.loc.x;
+    let mut y = initial.loc.y;
+    let mut w = initial.size.w;
+    let mut h = initial.size.h;
+
+    if left {
+        x += dx;
+        w -= dx;
+    }
+    if right {
+        w += dx;
+    }
+    if top {
+        y += dy;
+        h -= dy;
+    }
+    if bottom {
+        h += dy;
+    }
+
+    w = w.max(min.w.max(1));
+    h = h.max(min.h.max(1));
+
+    // Keep the edge opposite the drag anchored when clamping.
+    if left {
+        x = initial.loc.x + initial.size.w - w;
+    }
+    if top {
+        y = initial.loc.y + initial.size.h - h;
+    }
+
+    (Point::from((x, y)), Size::from((w, h)))
+}
+
 /// Next index in a focus ring. `current` is `None` when a layer surface (or
 /// nothing) owns keyboard focus, in which case the most recent window wins.
 pub fn cycle_index(len: usize, current: Option<usize>, backward: bool) -> Option<usize> {
@@ -141,38 +166,6 @@ mod tests {
     }
 
     #[test]
-    fn first_window_is_centered() {
-        let size = Size::from((600, 400));
-        assert_eq!(
-            cascade_position(output(), size, 0, 32),
-            Point::from(((1280 - 600) / 2, (800 - 400) / 2))
-        );
-    }
-
-    #[test]
-    fn cascade_offsets_do_not_escape_the_output() {
-        let size = Size::from((900, 600));
-        for index in 0..64 {
-            let pos = cascade_position(output(), size, index, 32);
-            assert!(pos.x >= 0 && pos.y >= 0, "index {index} escaped: {pos:?}");
-            assert!(
-                pos.x + size.w <= 1280,
-                "index {index} overflowed x: {pos:?}"
-            );
-            assert!(pos.y + size.h <= 800, "index {index} overflowed y: {pos:?}");
-        }
-    }
-
-    #[test]
-    fn cascade_wraps_after_eight_slots() {
-        let size = Size::from((400, 300));
-        assert_eq!(
-            cascade_position(output(), size, 8, 32),
-            cascade_position(output(), size, 0, 32)
-        );
-    }
-
-    #[test]
     fn focus_ring_wraps_in_both_directions() {
         assert_eq!(cycle_index(0, None, false), None);
         assert_eq!(cycle_index(3, None, false), Some(0));
@@ -195,12 +188,6 @@ mod tests {
             80 + (200.0 * 0.23f64).round() as i32,
         ));
         assert_eq!(last, expected);
-    }
-
-    #[test]
-    fn oversized_window_is_pinned_to_origin() {
-        let size = Size::from((2000, 1200));
-        assert_eq!(cascade_position(output(), size, 3, 32), Point::from((0, 0)));
     }
 
     #[test]
@@ -240,5 +227,54 @@ mod tests {
         let pos = stacking_position(output(), size, &existing, 32);
         assert!(pos.x >= 0 && pos.y >= 0);
         assert!(pos.x + size.w <= 1280 && pos.y + size.h <= 800);
+    }
+
+    #[test]
+    fn resize_right_and_bottom_grows() {
+        let initial = Rectangle::new((100, 100).into(), (400, 300).into());
+        let (loc, size) = resize_geometry(
+            initial,
+            (50.0, 25.0).into(),
+            false,
+            true,
+            false,
+            true,
+            (64, 64).into(),
+        );
+        assert_eq!(loc, (100, 100).into());
+        assert_eq!(size, (450, 325).into());
+    }
+
+    #[test]
+    fn resize_left_keeps_right_edge() {
+        let initial = Rectangle::new((100, 100).into(), (400, 300).into());
+        let (loc, size) = resize_geometry(
+            initial,
+            (50.0, 0.0).into(),
+            true,
+            false,
+            false,
+            false,
+            (64, 64).into(),
+        );
+        assert_eq!(loc, (150, 100).into());
+        assert_eq!(size, (350, 300).into());
+        assert_eq!(loc.x + size.w, 500);
+    }
+
+    #[test]
+    fn resize_clamps_to_minimum_size() {
+        let initial = Rectangle::new((100, 100).into(), (100, 100).into());
+        let (loc, size) = resize_geometry(
+            initial,
+            (500.0, 500.0).into(),
+            true,
+            false,
+            true,
+            false,
+            (64, 64).into(),
+        );
+        assert_eq!(size, (64, 64).into());
+        assert_eq!(loc, (136, 136).into());
     }
 }

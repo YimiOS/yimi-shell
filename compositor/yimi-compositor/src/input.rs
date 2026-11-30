@@ -167,6 +167,58 @@ impl State {
             None => return,
         };
 
+        if let Some(resizing) = self.resizing.clone() {
+            use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge;
+            let edges = resizing.edges;
+            let left = matches!(
+                edges,
+                ResizeEdge::Left | ResizeEdge::TopLeft | ResizeEdge::BottomLeft
+            );
+            let right = matches!(
+                edges,
+                ResizeEdge::Right | ResizeEdge::TopRight | ResizeEdge::BottomRight
+            );
+            let top = matches!(
+                edges,
+                ResizeEdge::Top | ResizeEdge::TopLeft | ResizeEdge::TopRight
+            );
+            let bottom = matches!(
+                edges,
+                ResizeEdge::Bottom | ResizeEdge::BottomLeft | ResizeEdge::BottomRight
+            );
+            let (new_location, new_size) = crate::layout::resize_geometry(
+                resizing.initial,
+                location - resizing.start_pointer,
+                left,
+                right,
+                top,
+                bottom,
+                Size::from((64, 64)),
+            );
+            if let Some(toplevel) = resizing.window.toplevel() {
+                toplevel.with_pending_state(|state| {
+                    state.size = Some(new_size);
+                });
+                let _ = toplevel.send_configure();
+            }
+            self.space
+                .map_element(resizing.window.clone(), new_location, false);
+            if let Some(entry) = self.managed_mut(&resizing.window) {
+                entry.location = new_location;
+            }
+            pointer.motion(
+                self,
+                None,
+                &MotionEvent {
+                    location,
+                    serial,
+                    time,
+                },
+            );
+            pointer.frame(self);
+            return;
+        }
+
         if let Some(moving) = self.moving.clone() {
             let new_location = crate::layout::drag_position(
                 moving.initial_location,
@@ -175,6 +227,9 @@ impl State {
             );
             self.space
                 .map_element(moving.window.clone(), new_location, false);
+            if let Some(entry) = self.managed_mut(&moving.window) {
+                entry.location = new_location;
+            }
             // Keep the client unfocused while the compositor owns the drag.
             pointer.motion(
                 self,
@@ -261,8 +316,16 @@ impl State {
             if self.press.as_ref().map(|press| press.button) == Some(button) {
                 self.press = None;
             }
-            if self.moving.as_ref().map(|moving| moving.button) == Some(button) {
+            let was_moving = self.moving.as_ref().map(|moving| moving.button) == Some(button);
+            let was_resizing =
+                self.resizing.as_ref().map(|resizing| resizing.button) == Some(button);
+            if was_moving {
                 self.moving = None;
+            }
+            if was_resizing {
+                self.resizing = None;
+            }
+            if was_moving || was_resizing {
                 // Restore normal pointer focus now that the drag is over.
                 let under = self.surface_under(location);
                 pointer.motion(

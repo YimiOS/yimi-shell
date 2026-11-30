@@ -134,14 +134,40 @@ impl XdgShellHandler for State {
 
     fn resize_request(
         &mut self,
-        _surface: ToplevelSurface,
+        surface: ToplevelSurface,
         _seat: wl_seat::WlSeat,
-        _serial: Serial,
-        _edges: xdg_toplevel::ResizeEdge,
+        serial: Serial,
+        edges: xdg_toplevel::ResizeEdge,
     ) {
-        // Interactive resize is M1. Ignoring the request keeps the client's
-        // current size instead of producing a half-finished resize.
-        tracing::debug!("interactive resize is not implemented yet (M1 follow-up)");
+        let Some(window) = self.window_for_surface(surface.wl_surface()) else {
+            return;
+        };
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        if pointer.is_grabbed() || self.moving.is_some() || self.resizing.is_some() {
+            return;
+        }
+        let Some(location) = self.space.element_location(&window) else {
+            return;
+        };
+        let size = window.geometry().size;
+        let (start_pointer, button) = match &self.press {
+            Some(press) if press.serial == serial => (press.location, press.button),
+            _ => (pointer.current_location(), BTN_LEFT),
+        };
+
+        self.space.raise_element(&window, true);
+        self.focus_window(&window);
+        self.resizing = Some(crate::state::ResizeState {
+            window: window.clone(),
+            start_pointer,
+            initial: smithay::utils::Rectangle::new(location, size),
+            edges,
+            button,
+        });
+        self.request_redraw();
+        tracing::info!(?edges, ?location, ?size, "starting interactive resize");
     }
 
     fn reposition_request(

@@ -32,12 +32,13 @@
 - 无遮挡时窗口在中心；
 - 完全盖住已有可见窗口时才偏移；
 - 偏移后仍被输出边界夹紧。
+- 已接 xdg-shell `resize_request`：拖动窗口边缘/角落可实时 configure 新尺寸，最小 64x64。
 
 ## 下一步
 
 1. 边缘/角落 drop zones（半屏、四分之一屏）。
 2. 标题栏/装饰与无边框拖动。
-3. 交互式 resize、对话框相对父窗口居中。
+3. ~~交互式 resize~~；对话框相对父窗口居中。
 4. 方向焦点按几何位置排序。
 5. 接 `yimi-shell` 的 `CompositorClient`，再做 DRM/TTY 与独立 session。
 
