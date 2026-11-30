@@ -17,8 +17,8 @@ use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
         renderer::{
-            damage::OutputDamageTracker, gles::GlesRenderer, utils::on_commit_buffer_handler,
-            ImportDma,
+            damage::OutputDamageTracker, element::solid::SolidColorBuffer, gles::GlesRenderer,
+            utils::on_commit_buffer_handler, Color32F, ImportDma,
         },
         winit::WinitGraphicsBackend,
     },
@@ -128,6 +128,12 @@ pub struct ResizeState {
     pub compositor_owned: bool,
 }
 
+/// Semi-transparent drop-zone preview drawn above windows while dragging.
+pub struct SnapPreview {
+    pub buffer: SolidColorBuffer,
+    pub location: Point<i32, Logical>,
+}
+
 pub struct BackendData {
     pub backend: WinitGraphicsBackend<GlesRenderer>,
     pub damage_tracker: OutputDamageTracker,
@@ -177,6 +183,7 @@ pub struct State {
     pub press: Option<PressState>,
     pub moving: Option<MoveState>,
     pub resizing: Option<ResizeState>,
+    pub snap_preview: Option<SnapPreview>,
     /// Set by input/commit/layout changes; the main loop only touches EGL when
     /// this is true. Binding the renderer every millisecond is what made the
     /// first M0 build idle at ~27% CPU on llvmpipe.
@@ -258,6 +265,7 @@ impl State {
             press: None,
             moving: None,
             resizing: None,
+            snap_preview: None,
             redraw_needed: true,
             start_time: Instant::now(),
         }
@@ -468,6 +476,18 @@ impl State {
                 entry.location = location;
             }
         }
+    }
+
+    /// Update or hide the drop-zone preview overlay.
+    pub fn update_snap_preview(&mut self, region: Option<layout::SnapRegion>) {
+        self.snap_preview = region.map(|region| {
+            let target = layout::snap_geometry(self.work_area(), region);
+            SnapPreview {
+                buffer: SolidColorBuffer::new(target.size, Color32F::new(0.0, 0.32, 0.85, 0.22)),
+                location: target.loc,
+            }
+        });
+        self.request_redraw();
     }
 
     /// Apply a stacking drop zone, resizing and moving the window in one step.

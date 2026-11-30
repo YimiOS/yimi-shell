@@ -38,6 +38,7 @@
 - 已接 xdg-shell `parent()` 对话框居中；父窗口不存在时退回 stacking 放置。
 - 已接键盘吸附：`Super+Ctrl+←/→/↑/↓` 半屏，`Super+Ctrl+1..4` 四个角。
 - 已接全屏：xdg-shell `fullscreen_request`/`unfullscreen_request` 与 `Super+F`；退出全屏恢复原位置/尺寸。
+- 拖动时显示半屏/四分之一屏的 TDesign 蓝色半透明 drop-zone 预览，释放后吸附。
 
 ## 下一步
 

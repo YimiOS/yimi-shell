@@ -115,6 +115,7 @@ impl XdgShellHandler for State {
             _ => (pointer.current_location(), BTN_LEFT),
         };
 
+        self.snap_preview = None;
         self.space.raise_element(&window, true);
         self.focus_window(&window);
         self.request_redraw();
@@ -158,6 +159,7 @@ impl XdgShellHandler for State {
             _ => (pointer.current_location(), BTN_LEFT),
         };
 
+        self.snap_preview = None;
         self.space.raise_element(&window, true);
         self.focus_window(&window);
         self.resizing = Some(crate::state::ResizeState {

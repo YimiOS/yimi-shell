@@ -5,9 +5,22 @@
 //! renderer; a naive full redraw every iteration would not meet the idle CPU bar.
 
 use smithay::{
-    backend::renderer::{gles::GlesRenderer, Color32F},
-    desktop::{space::space_render_elements, Window},
+    backend::renderer::{
+        element::{solid::SolidColorRenderElement, Kind},
+        gles::GlesRenderer,
+        Color32F, ImportAll,
+    },
+    desktop::{
+        space::{space_render_elements, SpaceRenderElements},
+        Window,
+    },
 };
+
+smithay::backend::renderer::element::render_elements! {
+    pub YimiRenderElements<'a, R, E> where R: ImportAll;
+    Space=SpaceRenderElements<R, E>,
+    Custom=&'a SolidColorRenderElement,
+}
 
 use crate::state::State;
 
@@ -20,6 +33,7 @@ pub fn render(state: &mut State) -> Result<bool, Box<dyn std::error::Error>> {
         space,
         output,
         start_time,
+        snap_preview,
         ..
     } = state;
 
@@ -27,8 +41,23 @@ pub fn render(state: &mut State) -> Result<bool, Box<dyn std::error::Error>> {
 
     let damage = {
         let (renderer, mut framebuffer) = backend_data.backend.bind()?;
-        let elements =
+        let space_elements =
             space_render_elements::<GlesRenderer, Window, _>(renderer, [&*space], output, 1.0)?;
+        let preview = snap_preview.as_ref().map(|preview| {
+            SolidColorRenderElement::from_buffer(
+                &preview.buffer,
+                (preview.location.x, preview.location.y),
+                1.0,
+                1.0,
+                Kind::Unspecified,
+            )
+        });
+        let mut elements: Vec<YimiRenderElements<'_, GlesRenderer, _>> =
+            Vec::with_capacity(space_elements.len() + usize::from(preview.is_some()));
+        elements.extend(space_elements.into_iter().map(YimiRenderElements::Space));
+        if let Some(preview) = preview.as_ref() {
+            elements.push(YimiRenderElements::Custom(preview));
+        }
         let result = backend_data.damage_tracker.render_output(
             renderer,
             &mut framebuffer,

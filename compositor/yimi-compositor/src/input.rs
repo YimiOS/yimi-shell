@@ -252,6 +252,7 @@ impl State {
             if let Some(entry) = self.managed_mut(&moving.window) {
                 entry.location = new_location;
             }
+            self.update_snap_preview(crate::layout::snap_region(location, self.output_geometry()));
             // Keep the client unfocused while the compositor owns the drag.
             pointer.motion(
                 self,
@@ -343,6 +344,7 @@ impl State {
                             self.request_redraw();
                             let initial = Rectangle::new(initial_location, window.geometry().size);
                             if button == BTN_LEFT {
+                                self.snap_preview = None;
                                 self.moving = Some(crate::state::MoveState {
                                     window,
                                     start_pointer: location,
@@ -351,6 +353,7 @@ impl State {
                                     compositor_owned: true,
                                 });
                             } else {
+                                self.snap_preview = None;
                                 self.resizing = Some(crate::state::ResizeState {
                                     window,
                                     start_pointer: location,
@@ -386,6 +389,7 @@ impl State {
             let was_moving = self.moving.as_ref().map(|moving| moving.button) == Some(button);
             let was_resizing =
                 self.resizing.as_ref().map(|resizing| resizing.button) == Some(button);
+            self.update_snap_preview(None);
             let mut skip_forward = false;
             if was_moving {
                 if let Some(moving) = self.moving.take() {
