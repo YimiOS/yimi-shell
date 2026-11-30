@@ -38,7 +38,7 @@ cargo test --workspace
 
 - 当前桌面：`niri + yimi-shell`；Noctalia/Umbriel 已删除。
 - 本仓库恢复开发；合成器只参考 Umbriel stacking；接回会话前仍以 `Yimi-Desktop/session/` 的实际配置为准。
-- `compositor/yimi-compositor` 已实现 Umbriel stacking 的碰撞感知放置、交互式 resize、drop zones、Super+拖动移动/缩放与对话框居中；已经能在嵌套会话里启动 `yimi-shell`（Panel/Dock），但还没有替换当前 niri 会话。
+- `compositor/yimi-compositor` 已实现 Umbriel stacking 的碰撞感知放置、交互式 resize、drop zones、Super+拖动移动/缩放、对话框居中与键盘吸附；已经能在嵌套会话里启动 `yimi-shell`（Panel/Dock），但还没有替换当前 niri 会话。
 - Shell 方向见 `docs/shell-noctalia-tdesign-plan.md`。
 - `crates/` 是拆分时的快照；共享 crate 的权威版本在 `Yimi-apps/crates/`。
 - 历史 tag：`freeze/shell-compositor-2026-11-29`；解冻 tag：`unfreeze/shell-2026-11-30`。

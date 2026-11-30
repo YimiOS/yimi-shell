@@ -36,6 +36,7 @@
 - 已接拖动释放 drop zones：左/右半屏、上/下半屏、四个角 1/4 屏，目标区域使用 layer-shell 的 usable area。
 - 已接 **Super+左键拖动移动**、**Super+右键拖动缩放**；不依赖客户端 CSD，也不会把按键转发给客户端。
 - 已接 xdg-shell `parent()` 对话框居中；父窗口不存在时退回 stacking 放置。
+- 已接键盘吸附：`Super+Ctrl+←/→/↑/↓` 半屏，`Super+Ctrl+1..4` 四个角。
 
 ## 下一步
 

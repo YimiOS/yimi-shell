@@ -98,6 +98,26 @@ impl State {
                 let symbol = keysym.modified_sym();
                 let shift = modifiers.shift;
 
+                if modifiers.logo && modifiers.ctrl {
+                    let region = match symbol {
+                        Keysym::Left => Some(crate::layout::SnapRegion::LeftHalf),
+                        Keysym::Right => Some(crate::layout::SnapRegion::RightHalf),
+                        Keysym::Up => Some(crate::layout::SnapRegion::TopHalf),
+                        Keysym::Down => Some(crate::layout::SnapRegion::BottomHalf),
+                        Keysym::_1 => Some(crate::layout::SnapRegion::TopLeft),
+                        Keysym::_2 => Some(crate::layout::SnapRegion::TopRight),
+                        Keysym::_3 => Some(crate::layout::SnapRegion::BottomLeft),
+                        Keysym::_4 => Some(crate::layout::SnapRegion::BottomRight),
+                        _ => None,
+                    };
+                    if let Some(region) = region {
+                        if let Some(window) = state.focused.clone() {
+                            state.snap_window(&window, region);
+                        }
+                        return FilterResult::Intercept(());
+                    }
+                }
+
                 if modifiers.logo {
                     let workspace = match symbol {
                         Keysym::_1 => Some(0),

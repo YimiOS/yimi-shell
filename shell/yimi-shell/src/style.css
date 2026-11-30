@@ -1,6 +1,10 @@
 /* Yimi Shell — TDesign dark token 近值。
    品牌蓝 #0052d9 / hover #266fe8；背景 #181818；容器 #1f1f1f / 浮层 #242424；
    文字 0.90 / 0.70 / 0.55 / 0.35；圆角 6 / 8 / 12。先可用，再做动效。 */
+@define-color tdesign_brand #0052d9;
+@define-color tdesign_success #2ba471;
+@define-color tdesign_warning #e37318;
+@define-color tdesign_error #d54941;
 
 window.panel-window,
 window.dock-window {
@@ -36,6 +40,16 @@ window.dock-window {
 .workspace:hover {
   background-color: rgba(255, 255, 255, 0.08);
   color: #ffffff;
+}
+
+.workspace:focus,
+.dock-button:focus,
+.panel-icon-button:focus,
+.menu-button:focus,
+.card-button:focus,
+.card-action:focus {
+  outline: 2px solid alpha(@tdesign_brand, 0.55);
+  outline-offset: 1px;
 }
 
 .workspace.focused {
@@ -221,12 +235,12 @@ window.overlay-window,
 }
 
 .card-button.danger {
-  color: #ff8f8f;
+  color: @tdesign_error;
 }
 
 .card-button.armed {
-  background-color: rgba(255, 80, 80, 0.20);
-  color: #ffd7d7;
+  background-color: rgba(213, 73, 65, 0.20);
+  color: @tdesign_error;
 }
 
 
