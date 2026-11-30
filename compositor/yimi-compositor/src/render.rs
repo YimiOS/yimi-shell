@@ -6,7 +6,10 @@
 
 use smithay::{
     backend::renderer::{
-        element::{solid::SolidColorRenderElement, Kind},
+        element::{
+            solid::{SolidColorBuffer, SolidColorRenderElement},
+            Kind,
+        },
         gles::GlesRenderer,
         Color32F, ImportAll,
     },
@@ -22,12 +25,23 @@ smithay::backend::renderer::element::render_elements! {
     Custom=&'a SolidColorRenderElement,
 }
 
-use crate::state::State;
+use crate::{state::State, state::WindowMode};
 
 const CLEAR_COLOR: Color32F = Color32F::new(0.08, 0.09, 0.11, 1.0);
 
 /// Draw one frame if anything changed. Returns whether a buffer was submitted.
 pub fn render(state: &mut State) -> Result<bool, Box<dyn std::error::Error>> {
+    // A 2px TDesign-blue border around the focused floating window. It is a
+    // custom render element, so it does not participate in input or focus.
+    let border_rect = state.focused.as_ref().and_then(|window| {
+        let entry = state.managed(window)?;
+        if entry.mode == WindowMode::Fullscreen || entry.minimized {
+            return None;
+        }
+        let location = state.space.element_location(window)?;
+        Some(smithay::utils::Rectangle::new(location, window.bbox().size))
+    });
+
     let State {
         backend_data,
         space,
@@ -52,11 +66,67 @@ pub fn render(state: &mut State) -> Result<bool, Box<dyn std::error::Error>> {
                 Kind::Unspecified,
             )
         });
-        let mut elements: Vec<YimiRenderElements<'_, GlesRenderer, _>> =
-            Vec::with_capacity(space_elements.len() + usize::from(preview.is_some()));
+        let border_color = Color32F::new(0.0, 0.32, 0.85, 0.75);
+        let mut border_buffers = Vec::new();
+        if let Some(rect) = border_rect {
+            let w = rect.size.w.max(1);
+            let h = rect.size.h.max(1);
+            let thickness = 2;
+            border_buffers.push(SolidColorBuffer::new((w, thickness), border_color));
+            border_buffers.push(SolidColorBuffer::new((w, thickness), border_color));
+            border_buffers.push(SolidColorBuffer::new(
+                (thickness, (h - 2 * thickness).max(1)),
+                border_color,
+            ));
+            border_buffers.push(SolidColorBuffer::new(
+                (thickness, (h - 2 * thickness).max(1)),
+                border_color,
+            ));
+        }
+        let border_elements = if border_buffers.is_empty() {
+            Vec::new()
+        } else {
+            let rect = border_rect.expect("border buffers imply a rect");
+            vec![
+                SolidColorRenderElement::from_buffer(
+                    &border_buffers[0],
+                    (rect.loc.x, rect.loc.y),
+                    1.0,
+                    1.0,
+                    Kind::Unspecified,
+                ),
+                SolidColorRenderElement::from_buffer(
+                    &border_buffers[1],
+                    (rect.loc.x, rect.loc.y + rect.size.h - 2),
+                    1.0,
+                    1.0,
+                    Kind::Unspecified,
+                ),
+                SolidColorRenderElement::from_buffer(
+                    &border_buffers[2],
+                    (rect.loc.x, rect.loc.y + 2),
+                    1.0,
+                    1.0,
+                    Kind::Unspecified,
+                ),
+                SolidColorRenderElement::from_buffer(
+                    &border_buffers[3],
+                    (rect.loc.x + rect.size.w - 2, rect.loc.y + 2),
+                    1.0,
+                    1.0,
+                    Kind::Unspecified,
+                ),
+            ]
+        };
+        let mut elements: Vec<YimiRenderElements<'_, GlesRenderer, _>> = Vec::with_capacity(
+            space_elements.len() + usize::from(preview.is_some()) + border_elements.len(),
+        );
         elements.extend(space_elements.into_iter().map(YimiRenderElements::Space));
         if let Some(preview) = preview.as_ref() {
             elements.push(YimiRenderElements::Custom(preview));
+        }
+        for border in &border_elements {
+            elements.push(YimiRenderElements::Custom(border));
         }
         let result = backend_data.damage_tracker.render_output(
             renderer,

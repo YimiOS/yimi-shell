@@ -39,6 +39,7 @@
 - 已接键盘吸附：`Super+Ctrl+←/→/↑/↓` 半屏，`Super+Ctrl+1..4` 四个角。
 - 已接全屏：xdg-shell `fullscreen_request`/`unfullscreen_request` 与 `Super+F`；退出全屏恢复原位置/尺寸。
 - 拖动时显示半屏/四分之一屏的 TDesign 蓝色半透明 drop-zone 预览，释放后吸附。
+- 焦点窗口绘制 2px TDesign 蓝色边框；全屏/最小化时隐藏。
 
 ## 下一步
 
