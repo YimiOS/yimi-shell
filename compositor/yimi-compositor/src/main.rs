@@ -1,4 +1,4 @@
-//! Yimi compositor — Smithay M1 slice.
+//! Yimi compositor — Smithay stacking slice (reference: Umbriel stacking).
 //!
 //! Run nested inside an existing Wayland session:
 //!
@@ -7,8 +7,10 @@
 //! ```
 //!
 //! M1 adds layer-shell, a focus stack, four workspaces, maximize/restore and
-//! minimize. It still has no SSD, IPC, interactive resize, XWayland or input
-//! methods; those are the next slices.
+//! minimize. Placement follows Umbriel stacking: centered floating windows
+//! that shift diagonally only when they would completely cover a visible
+//! window. It still has no SSD, interactive resize, XWayland or input methods;
+//! those are the next slices.
 
 mod input;
 mod ipc;

@@ -888,10 +888,19 @@ impl CompositorHandler for State {
             let bbox = window.bbox();
             if bbox.size.w > 0 && bbox.size.h > 0 {
                 let (_, cascade_index) = self.pending_placements.remove(index);
-                let location = layout::cascade_position(
+                let existing: Vec<Rectangle<i32, Logical>> = self
+                    .space
+                    .elements()
+                    .filter(|other| *other != &window)
+                    .filter_map(|other| {
+                        let loc = self.space.element_location(other)?;
+                        Some(Rectangle::new(loc, other.bbox().size))
+                    })
+                    .collect();
+                let location = layout::stacking_position(
                     self.output_geometry(),
                     bbox.size,
-                    cascade_index,
+                    &existing,
                     CASCADE_STEP,
                 );
                 self.space.map_element(window.clone(), location, false);

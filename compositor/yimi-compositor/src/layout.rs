@@ -46,6 +46,63 @@ pub fn cascade_position(
     ))
 }
 
+/// Umbriel-style stacking placement.
+///
+/// The window starts centered. If that rectangle completely covers another
+/// window whose upper-left corner is visible, shift diagonally by `step`
+/// until it no longer does. The offset clears a title bar (minimum 32 logical
+/// pixels) and is clamped to the output. This mirrors the behavior documented
+/// for Umbriel's stacking layout without copying its implementation.
+pub fn stacking_position(
+    output: Rectangle<i32, Logical>,
+    window_size: Size<i32, Logical>,
+    existing: &[Rectangle<i32, Logical>],
+    step: i32,
+) -> Point<i32, Logical> {
+    let step = step.max(32);
+    let max_x = output.loc.x + (output.size.w - window_size.w).max(0);
+    let max_y = output.loc.y + (output.size.h - window_size.h).max(0);
+    let centered = Point::from((
+        output.loc.x + (output.size.w - window_size.w) / 2,
+        output.loc.y + (output.size.h - window_size.h) / 2,
+    ));
+
+    let mut position = centered;
+    for _ in 0..CASCADE_INDEX_WRAP {
+        let candidate = Rectangle::new(position, window_size);
+        let covered = existing
+            .iter()
+            .any(|other| upper_left_visible(*other, output) && contains_rect(candidate, *other));
+        if !covered {
+            return position;
+        }
+
+        let next = Point::from((
+            (position.x + step).min(max_x),
+            (position.y + step).min(max_y),
+        ));
+        if next == position {
+            break;
+        }
+        position = next;
+    }
+    position
+}
+
+fn upper_left_visible(rect: Rectangle<i32, Logical>, output: Rectangle<i32, Logical>) -> bool {
+    rect.loc.x >= output.loc.x
+        && rect.loc.y >= output.loc.y
+        && rect.loc.x < output.loc.x + output.size.w
+        && rect.loc.y < output.loc.y + output.size.h
+}
+
+fn contains_rect(outer: Rectangle<i32, Logical>, inner: Rectangle<i32, Logical>) -> bool {
+    inner.loc.x >= outer.loc.x
+        && inner.loc.y >= outer.loc.y
+        && inner.loc.x + inner.size.w <= outer.loc.x + outer.size.w
+        && inner.loc.y + inner.size.h <= outer.loc.y + outer.size.h
+}
+
 /// Position of a window during a compositor-owned drag.
 ///
 /// The calculation always uses the original press location and the original
@@ -144,5 +201,44 @@ mod tests {
     fn oversized_window_is_pinned_to_origin() {
         let size = Size::from((2000, 1200));
         assert_eq!(cascade_position(output(), size, 3, 32), Point::from((0, 0)));
+    }
+
+    #[test]
+    fn stacking_centers_when_nothing_is_covered() {
+        let size = Size::from((400, 300));
+        assert_eq!(
+            stacking_position(output(), size, &[], 32),
+            Point::from(((1280 - 400) / 2, (800 - 300) / 2))
+        );
+    }
+
+    #[test]
+    fn stacking_offsets_when_window_is_completely_covered() {
+        let size = Size::from((400, 300));
+        let center = Point::from(((1280 - 400) / 2, (800 - 300) / 2));
+        let existing = [Rectangle::new(center, size)];
+        assert_eq!(
+            stacking_position(output(), size, &existing, 32),
+            Point::from((center.x + 32, center.y + 32))
+        );
+    }
+
+    #[test]
+    fn stacking_stays_centered_when_existing_is_not_covered() {
+        let size = Size::from((400, 300));
+        let existing = [Rectangle::new((0, 0).into(), size)];
+        assert_eq!(
+            stacking_position(output(), size, &existing, 32),
+            Point::from(((1280 - 400) / 2, (800 - 300) / 2))
+        );
+    }
+
+    #[test]
+    fn stacking_stays_inside_output_at_edges() {
+        let size = Size::from((900, 600));
+        let existing = [Rectangle::new((0, 0).into(), size)];
+        let pos = stacking_position(output(), size, &existing, 32);
+        assert!(pos.x >= 0 && pos.y >= 0);
+        assert!(pos.x + size.w <= 1280 && pos.y + size.h <= 800);
     }
 }
