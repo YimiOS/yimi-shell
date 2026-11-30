@@ -1,0 +1,12 @@
+# 目标平台是 Linux，开发机是 Windows —— 统一按 LF 入库，避免 CRLF 渗进
+# Linux 构建输入（表现为莫名其妙的 shell 脚本失败）。
+* text=auto eol=lf
+
+# 二进制资源不要做行尾转换
+*.jpg binary
+*.png binary
+*.ico binary
+*.icns binary
+
+# 生成的锁文件在合并时冲突无意义
+pnpm-lock.yaml merge=binary

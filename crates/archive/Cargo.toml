@@ -1,0 +1,17 @@
+[package]
+name = "yimi-archive-core"
+description = "Yimi 归档读取：libarchive 后端（zip/tar/tar.gz/tar.xz/7z），带路径穿越与 zip bomb 防护"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.92"
+
+[dependencies]
+thiserror = "2"
+
+[dev-dependencies]
+# 仅测试用：生成归档 fixture；运行时解码全部走系统 libarchive。
+flate2 = "1"
+tar = "0.4"
+xz2 = "0.1"
+zip = { version = "4.6.1", default-features = false, features = ["deflate"] }

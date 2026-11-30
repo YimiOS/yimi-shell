@@ -1,0 +1,7 @@
+[package]
+name = "yimi-fsearch"
+description = "Yimi 有界文件名搜索（Search 与 Files 共用）"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.92"

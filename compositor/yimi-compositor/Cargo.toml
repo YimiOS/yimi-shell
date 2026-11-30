@@ -1,0 +1,20 @@
+[package]
+name = "yimi-compositor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Yimi floating Wayland compositor (Smithay)"
+
+[dependencies]
+# 暂时不启用 udev/DRM/XWayland：M0 只跑 winit 嵌套后端。
+smithay = { version = "0.7.0", default-features = false, features = [
+  "backend_winit",
+  "desktop",
+  "renderer_gl",
+  "wayland_frontend",
+] }
+yimi-compositor-ipc = { path = "../yimi-compositor-ipc" }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

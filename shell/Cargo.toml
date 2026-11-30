@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["shell-core", "yimi-shell", "yimi-launchpad", "yimi-search", "yimi-installer"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85"
+
+# 原生 Shell 常驻进程，启动时间与常驻内存是 Gate 0 指标，release 打开 LTO。
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

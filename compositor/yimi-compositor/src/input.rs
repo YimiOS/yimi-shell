@@ -1,0 +1,396 @@
+//! Pointer/keyboard input for the winit backend.
+//!
+//! There is still no explicit pointer grab: a title-bar drag is tracked with the press
+//! that triggered the xdg-shell `move` request. That keeps the drag math in one
+//! place and makes "no drift" a property we can reason about without a grab
+//! state machine.
+
+use smithay::{
+    backend::{
+        input::{
+            AbsolutePositionEvent, Axis, Event, InputBackend, InputEvent, KeyState,
+            KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+        },
+        winit::WinitEvent,
+    },
+    desktop::{layer_map_for_output, LayerSurface, WindowSurfaceType},
+    input::{
+        keyboard::{FilterResult, Keysym},
+        pointer::{AxisFrame, ButtonEvent, MotionEvent},
+    },
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    utils::{Logical, Physical, Point, Size, SERIAL_COUNTER},
+};
+
+use crate::state::{PressState, State};
+
+/// Button code used when a move request arrives without a recorded press.
+pub const BTN_LEFT: u32 = 0x110;
+
+pub fn next_serial() -> smithay::utils::Serial {
+    SERIAL_COUNTER.next_serial()
+}
+
+impl State {
+    pub fn handle_winit_event(&mut self, event: WinitEvent) {
+        match event {
+            WinitEvent::Resized { size, .. } => self.on_resized(size),
+            WinitEvent::Input(event) => self.on_input(event),
+            WinitEvent::CloseRequested => self.running = false,
+            WinitEvent::Redraw => self.redraw_needed = true,
+            WinitEvent::Focus(_) => {}
+        }
+    }
+
+    fn on_resized(&mut self, size: Size<i32, Physical>) {
+        if size.w <= 0 || size.h <= 0 {
+            return;
+        }
+        let mode = smithay::output::Mode {
+            size,
+            refresh: 60_000,
+        };
+        self.output
+            .change_current_state(Some(mode), None, None, None);
+        self.output.set_preferred(mode);
+        self.space.map_output(&self.output, (0, 0));
+        layer_map_for_output(&self.output).arrange();
+        self.broadcast_outputs();
+        self.request_redraw();
+        tracing::info!(?size, "output resized");
+    }
+
+    fn on_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        self.request_redraw();
+        match event {
+            InputEvent::Keyboard { event } => self.on_keyboard::<B>(event),
+            InputEvent::PointerMotionAbsolute { event } => {
+                self.on_pointer_motion_absolute::<B>(event)
+            }
+            InputEvent::PointerButton { event } => self.on_pointer_button::<B>(event),
+            InputEvent::PointerAxis { event } => self.on_pointer_axis::<B>(event),
+            _ => {}
+        }
+    }
+
+    fn on_keyboard<B: InputBackend>(&mut self, event: B::KeyboardKeyEvent) {
+        let keyboard = match self.seat.get_keyboard() {
+            Some(keyboard) => keyboard.clone(),
+            None => return,
+        };
+        let serial = next_serial();
+        let keycode = event.key_code();
+        let key_state = event.state();
+        let time = event.time_msec();
+
+        let _ = keyboard.input(
+            self,
+            keycode,
+            key_state,
+            serial,
+            time,
+            |state, modifiers, keysym| -> FilterResult<()> {
+                if key_state != KeyState::Pressed {
+                    return FilterResult::Forward;
+                }
+
+                let symbol = keysym.modified_sym();
+                let shift = modifiers.shift;
+
+                if modifiers.logo {
+                    let workspace = match symbol {
+                        Keysym::_1 => Some(0),
+                        Keysym::_2 => Some(1),
+                        Keysym::_3 => Some(2),
+                        Keysym::_4 => Some(3),
+                        _ => None,
+                    }
+                    // Shift+1 produces `exclam` from modified_sym(); use the
+                    // level-0 symbol for Super+Shift+1..4 = move to workspace.
+                    .or_else(|| {
+                        if !shift {
+                            return None;
+                        }
+                        match keysym.raw_syms().first().copied() {
+                            Some(Keysym::_1) => Some(0),
+                            Some(Keysym::_2) => Some(1),
+                            Some(Keysym::_3) => Some(2),
+                            Some(Keysym::_4) => Some(3),
+                            _ => None,
+                        }
+                    });
+                    if let Some(workspace) = workspace {
+                        if shift {
+                            state.move_focused_to_workspace(workspace);
+                        } else {
+                            state.switch_workspace(workspace);
+                        }
+                        return FilterResult::Intercept(());
+                    }
+
+                    match symbol {
+                        Keysym::q => state.close_focused(),
+                        Keysym::Tab => state.cycle_focus(shift),
+                        Keysym::Up => state.toggle_maximized_focused(),
+                        Keysym::Down => state.restore_or_minimize_focused(),
+                        Keysym::h | Keysym::H => state.minimize_focused(),
+                        _ => return FilterResult::Forward,
+                    }
+                    return FilterResult::Intercept(());
+                }
+
+                if modifiers.alt {
+                    match symbol {
+                        Keysym::F4 => state.close_focused(),
+                        Keysym::Tab => state.cycle_focus(shift),
+                        _ => return FilterResult::Forward,
+                    }
+                    return FilterResult::Intercept(());
+                }
+
+                FilterResult::Forward
+            },
+        );
+    }
+
+    fn on_pointer_motion_absolute<B: InputBackend>(
+        &mut self,
+        event: B::PointerMotionAbsoluteEvent,
+    ) {
+        let output_geometry = self.output_geometry();
+        let location =
+            event.position_transformed(output_geometry.size) + output_geometry.loc.to_f64();
+        let serial = next_serial();
+        let time = event.time_msec();
+        let pointer = match self.seat.get_pointer() {
+            Some(pointer) => pointer.clone(),
+            None => return,
+        };
+
+        if let Some(moving) = self.moving.clone() {
+            let new_location = crate::layout::drag_position(
+                moving.initial_location,
+                moving.start_pointer,
+                location,
+            );
+            self.space
+                .map_element(moving.window.clone(), new_location, false);
+            // Keep the client unfocused while the compositor owns the drag.
+            pointer.motion(
+                self,
+                None,
+                &MotionEvent {
+                    location,
+                    serial,
+                    time,
+                },
+            );
+            pointer.frame(self);
+            return;
+        }
+
+        let under = self.surface_under(location);
+        pointer.motion(
+            self,
+            under,
+            &MotionEvent {
+                location,
+                serial,
+                time,
+            },
+        );
+        pointer.frame(self);
+    }
+
+    fn on_pointer_button<B: InputBackend>(&mut self, event: B::PointerButtonEvent) {
+        let pointer = match self.seat.get_pointer() {
+            Some(pointer) => pointer.clone(),
+            None => return,
+        };
+        let serial = next_serial();
+        let time = event.time_msec();
+        let button = event.button_code();
+        let button_state = event.state();
+        let location = pointer.current_location();
+
+        if button_state == smithay::backend::input::ButtonState::Pressed {
+            // Make sure the client sees an enter before the press, even when
+            // winit delivers a click without a preceding motion event.
+            let under = self.surface_under(location);
+            pointer.motion(
+                self,
+                under,
+                &MotionEvent {
+                    location,
+                    serial,
+                    time,
+                },
+            );
+
+            let layer = self.layer_top_under(location).map(|(layer, _, _)| layer);
+            if !pointer.is_grabbed() {
+                if let Some(layer) = layer.as_ref() {
+                    if layer.can_receive_keyboard_focus() {
+                        self.focus_layer(layer);
+                    }
+                } else {
+                    let window = self
+                        .space
+                        .element_under(location)
+                        .map(|(window, _)| window.clone());
+                    if let Some(window) = window {
+                        self.space.raise_element(&window, true);
+                        self.focus_window(&window);
+                    }
+                }
+            }
+
+            self.press = Some(PressState {
+                serial,
+                location,
+                button,
+                window: if layer.is_some() {
+                    None
+                } else {
+                    self.space
+                        .element_under(location)
+                        .map(|(window, _)| window.clone())
+                },
+            });
+        } else {
+            if self.press.as_ref().map(|press| press.button) == Some(button) {
+                self.press = None;
+            }
+            if self.moving.as_ref().map(|moving| moving.button) == Some(button) {
+                self.moving = None;
+                // Restore normal pointer focus now that the drag is over.
+                let under = self.surface_under(location);
+                pointer.motion(
+                    self,
+                    under,
+                    &MotionEvent {
+                        location,
+                        serial,
+                        time,
+                    },
+                );
+            }
+        }
+
+        pointer.button(
+            self,
+            &ButtonEvent {
+                button,
+                state: button_state,
+                serial,
+                time,
+            },
+        );
+        pointer.frame(self);
+    }
+
+    fn on_pointer_axis<B: InputBackend>(&mut self, event: B::PointerAxisEvent) {
+        let pointer = match self.seat.get_pointer() {
+            Some(pointer) => pointer.clone(),
+            None => return,
+        };
+        let time = event.time_msec();
+        let horizontal = event
+            .amount(Axis::Horizontal)
+            .unwrap_or_else(|| event.amount_v120(Axis::Horizontal).unwrap_or(0.0) * 15.0 / 120.0);
+        let vertical = event
+            .amount(Axis::Vertical)
+            .unwrap_or_else(|| event.amount_v120(Axis::Vertical).unwrap_or(0.0) * 15.0 / 120.0);
+        let horizontal_v120 = event.amount_v120(Axis::Horizontal);
+        let vertical_v120 = event.amount_v120(Axis::Vertical);
+
+        let mut frame = AxisFrame::new(time).source(event.source());
+        if horizontal != 0.0 {
+            frame = frame
+                .relative_direction(Axis::Horizontal, event.relative_direction(Axis::Horizontal));
+            frame = frame.value(Axis::Horizontal, horizontal);
+            if let Some(discrete) = horizontal_v120 {
+                frame = frame.v120(Axis::Horizontal, discrete as i32);
+            }
+        }
+        if vertical != 0.0 {
+            frame =
+                frame.relative_direction(Axis::Vertical, event.relative_direction(Axis::Vertical));
+            frame = frame.value(Axis::Vertical, vertical);
+            if let Some(discrete) = vertical_v120 {
+                frame = frame.v120(Axis::Vertical, discrete as i32);
+            }
+        }
+        if event.source() == smithay::backend::input::AxisSource::Finger {
+            if event.amount(Axis::Horizontal) == Some(0.0) {
+                frame = frame.stop(Axis::Horizontal);
+            }
+            if event.amount(Axis::Vertical) == Some(0.0) {
+                frame = frame.stop(Axis::Vertical);
+            }
+        }
+
+        pointer.axis(self, frame);
+        pointer.frame(self);
+    }
+
+    /// Topmost surface under a global logical position, including layer shells
+    /// and popups.
+    pub fn surface_under(
+        &self,
+        position: Point<f64, Logical>,
+    ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        use smithay::wayland::shell::wlr_layer::Layer;
+
+        if let Some(hit) = self.layer_under_kinds(position, &[Layer::Overlay, Layer::Top]) {
+            return Some((hit.1, hit.2));
+        }
+        if let Some((window, window_location)) = self.space.element_under(position) {
+            if let Some((surface, surface_location)) =
+                window.surface_under(position - window_location.to_f64(), WindowSurfaceType::ALL)
+            {
+                return Some((surface, (surface_location + window_location).to_f64()));
+            }
+        }
+        self.layer_under_kinds(position, &[Layer::Bottom, Layer::Background])
+            .map(|hit| (hit.1, hit.2))
+    }
+
+    /// Topmost Overlay/Top layer surface under a global logical position. These
+    /// are the layers that may take input/focus above normal windows.
+    pub fn layer_top_under(
+        &self,
+        position: Point<f64, Logical>,
+    ) -> Option<(LayerSurface, WlSurface, Point<f64, Logical>)> {
+        use smithay::wayland::shell::wlr_layer::Layer;
+        self.layer_under_kinds(position, &[Layer::Overlay, Layer::Top])
+    }
+
+    fn layer_under_kinds(
+        &self,
+        position: Point<f64, Logical>,
+        kinds: &[smithay::wayland::shell::wlr_layer::Layer],
+    ) -> Option<(LayerSurface, WlSurface, Point<f64, Logical>)> {
+        let output_location = self.output_geometry().loc;
+        let local = position - output_location.to_f64();
+        let map = layer_map_for_output(&self.output);
+        for kind in kinds {
+            let Some(layer) = map.layer_under(*kind, local).cloned() else {
+                continue;
+            };
+            let Some(geometry) = map.layer_geometry(&layer) else {
+                continue;
+            };
+            if let Some((surface, location)) =
+                layer.surface_under(local - geometry.loc.to_f64(), WindowSurfaceType::ALL)
+            {
+                return Some((
+                    layer,
+                    surface,
+                    (location + geometry.loc + output_location).to_f64(),
+                ));
+            }
+        }
+        None
+    }
+}

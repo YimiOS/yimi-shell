@@ -1,0 +1,1095 @@
+//! Compositor state and Smithay protocol delegations.
+//!
+//! M1 still keeps all protocol state in one struct. Splitting it into
+//! per-protocol modules is M1 work; the important part now is that the global
+//! list and the handler surface are explicit and reviewable.
+
+use std::time::Instant;
+
+use serde_json::Value;
+use yimi_compositor_ipc::{
+    OutputInfo, Response, VersionInfo, WindowInfo, WorkspaceInfo, METHOD_CLOSE_WINDOW,
+    METHOD_FOCUS_WINDOW, METHOD_FOCUS_WORKSPACE, METHOD_LIST_OUTPUTS, METHOD_LIST_WINDOWS,
+    METHOD_LIST_WORKSPACES, METHOD_VERSION, VERSION,
+};
+
+use smithay::{
+    backend::{
+        allocator::dmabuf::Dmabuf,
+        renderer::{
+            damage::OutputDamageTracker, gles::GlesRenderer, utils::on_commit_buffer_handler,
+            ImportDma,
+        },
+        winit::WinitGraphicsBackend,
+    },
+    desktop::{layer_map_for_output, space::Space, LayerSurface, PopupKind, PopupManager, Window},
+    input::{Seat, SeatHandler, SeatState},
+    output::Output,
+    reexports::{
+        wayland_protocols::xdg::{
+            decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
+            shell::server::xdg_toplevel,
+        },
+        wayland_server::{
+            backend::{ClientData, GlobalId},
+            protocol::{wl_buffer, wl_surface::WlSurface},
+            DisplayHandle, Resource,
+        },
+    },
+    utils::{Logical, Point, Rectangle, Serial, Size},
+    wayland::{
+        buffer::BufferHandler,
+        compositor::{with_states, CompositorClientState, CompositorHandler, CompositorState},
+        dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
+        output::{OutputHandler, OutputManagerState},
+        seat::WaylandFocus,
+        selection::{
+            data_device::{
+                ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
+            },
+            SelectionHandler,
+        },
+        shell::{
+            wlr_layer::{
+                Layer, LayerSurface as WlrLayerSurface, LayerSurfaceData, WlrLayerShellHandler,
+                WlrLayerShellState,
+            },
+            xdg::{
+                decoration::{XdgDecorationHandler, XdgDecorationState},
+                ToplevelSurface, XdgShellState, XdgToplevelSurfaceData,
+            },
+        },
+        shm::{ShmHandler, ShmState},
+        viewporter::ViewporterState,
+    },
+};
+
+use crate::layout;
+
+/// Default cascade distance between windows, in logical pixels.
+pub const CASCADE_STEP: i32 = 32;
+
+/// Number of static workspaces in M1.
+pub const WORKSPACE_COUNT: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowMode {
+    Normal,
+    Maximized,
+}
+
+/// Compositor-side state for a toplevel, independent of whether it is currently
+/// mapped in `Space` (hidden by workspace or minimized).
+#[derive(Clone)]
+pub struct ManagedWindow {
+    pub id: u64,
+    pub window: Window,
+    pub title: String,
+    pub app_id: String,
+    pub workspace: usize,
+    pub location: Point<i32, Logical>,
+    pub mode: WindowMode,
+    pub minimized: bool,
+    pub restore_location: Option<Point<i32, Logical>>,
+    pub restore_size: Option<Size<i32, Logical>>,
+}
+
+/// State captured on a pointer press so xdg-shell `move` requests can start a
+/// drag without relying on an explicit Smithay pointer grab.
+#[derive(Debug, Clone)]
+pub struct PressState {
+    pub serial: Serial,
+    pub location: Point<f64, Logical>,
+    pub button: u32,
+    pub window: Option<Window>,
+}
+
+/// A title-bar/window drag currently in progress.
+#[derive(Debug, Clone)]
+pub struct MoveState {
+    pub window: Window,
+    pub start_pointer: Point<f64, Logical>,
+    pub initial_location: Point<i32, Logical>,
+    pub button: u32,
+}
+
+pub struct BackendData {
+    pub backend: WinitGraphicsBackend<GlesRenderer>,
+    pub damage_tracker: OutputDamageTracker,
+    pub dmabuf_state: DmabufState,
+    pub _dmabuf_global: DmabufGlobal,
+}
+
+#[derive(Default)]
+pub struct ClientState {
+    pub compositor_state: CompositorClientState,
+}
+
+impl ClientData for ClientState {}
+
+pub struct State {
+    pub display_handle: DisplayHandle,
+    pub socket_name: String,
+    pub running: bool,
+
+    pub space: Space<Window>,
+    pub popups: PopupManager,
+    pub output: Output,
+    pub backend_data: BackendData,
+
+    pub compositor_state: CompositorState,
+    pub data_device_state: DataDeviceState,
+    pub shm_state: ShmState,
+    pub seat_state: SeatState<Self>,
+    pub seat: Seat<Self>,
+    pub xdg_shell_state: XdgShellState,
+    pub layer_shell_state: WlrLayerShellState,
+    pub _xdg_decoration_state: XdgDecorationState,
+    pub _viewporter_state: ViewporterState,
+    pub _output_manager_state: OutputManagerState,
+    pub _output_global: GlobalId,
+
+    pub focused: Option<Window>,
+    pub focused_layer: Option<LayerSurface>,
+    pub ipc: crate::ipc::IpcHandle,
+    pub next_window_id: u64,
+    pub windows: Vec<ManagedWindow>,
+    pub focus_stack: Vec<Window>,
+    pub active_workspace: usize,
+    pub next_cascade: usize,
+    /// Windows waiting for their first non-empty buffer before being placed.
+    pub pending_placements: Vec<(Window, usize)>,
+    pub press: Option<PressState>,
+    pub moving: Option<MoveState>,
+    /// Set by input/commit/layout changes; the main loop only touches EGL when
+    /// this is true. Binding the renderer every millisecond is what made the
+    /// first M0 build idle at ~27% CPU on llvmpipe.
+    pub redraw_needed: bool,
+    pub start_time: Instant,
+}
+
+impl State {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        display_handle: DisplayHandle,
+        socket_name: String,
+        output: Output,
+        backend: WinitGraphicsBackend<GlesRenderer>,
+        shm_formats: Vec<smithay::reexports::wayland_server::protocol::wl_shm::Format>,
+        dmabuf_state: DmabufState,
+        dmabuf_global: DmabufGlobal,
+        ipc: crate::ipc::IpcHandle,
+    ) -> Self {
+        let dh = display_handle.clone();
+        tracing::info!(socket = %socket_name, "initializing compositor state");
+
+        let mut shm_state = ShmState::new::<Self>(&dh, vec![]);
+        shm_state.update_formats(shm_formats);
+
+        let compositor_state = CompositorState::new::<Self>(&dh);
+        let data_device_state = DataDeviceState::new::<Self>(&dh);
+        let xdg_shell_state = XdgShellState::new::<Self>(&dh);
+        let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
+        let xdg_decoration_state = XdgDecorationState::new::<Self>(&dh);
+        let viewporter_state = ViewporterState::new::<Self>(&dh);
+        let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
+        let output_global = output.create_global::<Self>(&dh);
+
+        let mut seat_state = SeatState::new();
+        let mut seat = seat_state.new_wl_seat(&dh, "seat0");
+        seat.add_pointer();
+        seat.add_keyboard(Default::default(), 200, 25)
+            .expect("failed to initialize the seat keyboard");
+
+        let damage_tracker = OutputDamageTracker::from_output(&output);
+
+        let mut space = Space::default();
+        space.map_output(&output, (0, 0));
+
+        Self {
+            display_handle,
+            socket_name,
+            running: true,
+            space,
+            popups: PopupManager::default(),
+            output,
+            backend_data: BackendData {
+                backend,
+                damage_tracker,
+                dmabuf_state,
+                _dmabuf_global: dmabuf_global,
+            },
+            compositor_state,
+            data_device_state,
+            shm_state,
+            seat_state,
+            seat,
+            xdg_shell_state,
+            layer_shell_state,
+            _xdg_decoration_state: xdg_decoration_state,
+            _viewporter_state: viewporter_state,
+            _output_manager_state: output_manager_state,
+            _output_global: output_global,
+            focused: None,
+            focused_layer: None,
+            ipc,
+            next_window_id: 1,
+            windows: Vec::new(),
+            focus_stack: Vec::new(),
+            active_workspace: 0,
+            next_cascade: 0,
+            pending_placements: Vec::new(),
+            press: None,
+            moving: None,
+            redraw_needed: true,
+            start_time: Instant::now(),
+        }
+    }
+
+    pub fn managed(&self, window: &Window) -> Option<&ManagedWindow> {
+        self.windows.iter().find(|entry| &entry.window == window)
+    }
+
+    pub fn managed_mut(&mut self, window: &Window) -> Option<&mut ManagedWindow> {
+        self.windows
+            .iter_mut()
+            .find(|entry| &entry.window == window)
+    }
+
+    fn update_window_metadata(&mut self, window: &Window) -> bool {
+        let (title, app_id) = window_metadata(window);
+        if let Some(entry) = self.managed_mut(window) {
+            if entry.title == title && entry.app_id == app_id {
+                return false;
+            }
+            entry.title = title;
+            entry.app_id = app_id;
+            return true;
+        }
+        false
+    }
+
+    pub fn window_infos(&self) -> Vec<WindowInfo> {
+        self.windows
+            .iter()
+            .map(|entry| WindowInfo {
+                id: entry.id,
+                title: entry.title.clone(),
+                app_id: entry.app_id.clone(),
+                pid: None,
+                workspace_id: Some(entry.workspace as u64 + 1),
+                is_focused: self.focused.as_ref() == Some(&entry.window),
+                is_floating: true,
+                is_minimized: entry.minimized,
+            })
+            .collect()
+    }
+
+    pub fn workspace_infos(&self) -> Vec<WorkspaceInfo> {
+        (0..WORKSPACE_COUNT)
+            .map(|index| WorkspaceInfo {
+                id: index as u64 + 1,
+                idx: index as u8 + 1,
+                name: format!("{}", index + 1),
+                output: self.output.name().clone(),
+                is_active: index == self.active_workspace,
+                is_focused: index == self.active_workspace,
+                is_urgent: false,
+            })
+            .collect()
+    }
+
+    pub fn output_infos(&self) -> Vec<OutputInfo> {
+        let geometry = self.output_geometry();
+        vec![OutputInfo {
+            name: self.output.name().clone(),
+            x: geometry.loc.x,
+            y: geometry.loc.y,
+            width: geometry.size.w.max(0) as u32,
+            height: geometry.size.h.max(0) as u32,
+            scale: self.output.current_scale().fractional_scale(),
+            transform: format!("{:?}", self.output.current_transform()).to_lowercase(),
+        }]
+    }
+
+    pub(crate) fn broadcast_windows(&self) {
+        let data = serde_json::to_value(self.window_infos()).unwrap_or(Value::Null);
+        self.ipc
+            .broadcast(yimi_compositor_ipc::EVENT_WINDOWS_CHANGED, data);
+    }
+
+    pub(crate) fn broadcast_workspaces(&self) {
+        let data = serde_json::to_value(self.workspace_infos()).unwrap_or(Value::Null);
+        self.ipc
+            .broadcast(yimi_compositor_ipc::EVENT_WORKSPACES_CHANGED, data);
+    }
+
+    pub(crate) fn broadcast_focus(&self) {
+        let data = serde_json::to_value(self.window_infos()).unwrap_or(Value::Null);
+        self.ipc
+            .broadcast(yimi_compositor_ipc::EVENT_FOCUS_CHANGED, data);
+    }
+
+    pub(crate) fn broadcast_outputs(&self) {
+        let data = serde_json::to_value(self.output_infos()).unwrap_or(Value::Null);
+        self.ipc
+            .broadcast(yimi_compositor_ipc::EVENT_OUTPUTS_CHANGED, data);
+    }
+
+    pub fn handle_ipc_request(&mut self, request: crate::ipc::IpcRequest) {
+        let id = request.request.id;
+        let method = request.request.method.clone();
+        let params = request.request.params.clone();
+        let result: Result<Value, String> = match method.as_str() {
+            METHOD_VERSION => Ok(serde_json::to_value(VersionInfo {
+                version: VERSION,
+                name: "yimi-compositor".to_string(),
+            })
+            .unwrap_or(Value::Null)),
+            METHOD_LIST_WINDOWS => {
+                Ok(serde_json::to_value(self.window_infos()).unwrap_or(Value::Null))
+            }
+            METHOD_LIST_WORKSPACES => {
+                Ok(serde_json::to_value(self.workspace_infos()).unwrap_or(Value::Null))
+            }
+            METHOD_LIST_OUTPUTS => {
+                Ok(serde_json::to_value(self.output_infos()).unwrap_or(Value::Null))
+            }
+            METHOD_FOCUS_WINDOW => match params.get("id").and_then(Value::as_u64) {
+                Some(window_id) => {
+                    self.focus_window_by_id(window_id);
+                    Ok(Value::Null)
+                }
+                None => Err("missing id".to_string()),
+            },
+            METHOD_CLOSE_WINDOW => match params.get("id").and_then(Value::as_u64) {
+                Some(window_id) => {
+                    self.close_window_by_id(window_id);
+                    Ok(Value::Null)
+                }
+                None => Err("missing id".to_string()),
+            },
+            METHOD_FOCUS_WORKSPACE => match params.get("idx").and_then(Value::as_u64) {
+                Some(idx) if idx > 0 && idx as usize <= WORKSPACE_COUNT => {
+                    self.switch_workspace(idx as usize - 1);
+                    Ok(Value::Null)
+                }
+                Some(idx) => Err(format!("workspace out of range: {idx}")),
+                None => Err("missing idx".to_string()),
+            },
+            other => Err(format!("unknown method: {other}")),
+        };
+
+        let response = match result {
+            Ok(data) => Response::ok(id, data),
+            Err(err) => Response::error(id, err),
+        };
+        if let Ok(line) = serde_json::to_string(&response) {
+            let _ = request.reply.send(line);
+        }
+    }
+
+    pub fn focus_window_by_id(&mut self, id: u64) {
+        let Some(entry) = self.windows.iter().find(|entry| entry.id == id) else {
+            return;
+        };
+        let window = entry.window.clone();
+        let workspace = entry.workspace;
+        if workspace != self.active_workspace {
+            self.switch_workspace(workspace);
+        }
+        self.focus_window(&window);
+    }
+
+    pub fn close_window_by_id(&mut self, id: u64) {
+        if let Some(entry) = self.windows.iter().find(|entry| entry.id == id) {
+            if let Some(toplevel) = entry.window.toplevel() {
+                toplevel.send_close();
+            }
+        }
+    }
+
+    pub(crate) fn register_window(&mut self, window: &Window, location: Point<i32, Logical>) {
+        let id = self.next_window_id;
+        self.next_window_id = self.next_window_id.wrapping_add(1);
+        let (title, app_id) = window_metadata(window);
+        self.windows.push(ManagedWindow {
+            id,
+            window: window.clone(),
+            title,
+            app_id,
+            workspace: self.active_workspace,
+            location,
+            mode: WindowMode::Normal,
+            minimized: false,
+            restore_location: None,
+            restore_size: None,
+        });
+        self.focus_stack.retain(|entry| entry != window);
+        self.focus_stack.insert(0, window.clone());
+    }
+
+    pub fn unregister_window(&mut self, window: &Window) {
+        self.windows.retain(|entry| &entry.window != window);
+        self.focus_stack.retain(|entry| entry != window);
+    }
+
+    /// Save locations for all currently mapped windows before unmapping a
+    /// workspace or moving a window.
+    fn save_active_locations(&mut self) {
+        let locations = self
+            .space
+            .elements()
+            .filter_map(|window| {
+                self.space
+                    .element_location(window)
+                    .map(|location| (window.clone(), location))
+            })
+            .collect::<Vec<_>>();
+        for (window, location) in locations {
+            if let Some(entry) = self.managed_mut(&window) {
+                entry.location = location;
+            }
+        }
+    }
+
+    pub fn work_area(&self) -> Rectangle<i32, Logical> {
+        let output = self.output_geometry();
+        let map = layer_map_for_output(&self.output);
+        let zone = map.non_exclusive_zone();
+        let loc = output.loc + zone.loc;
+        let size = Size::from((zone.size.w.max(1), zone.size.h.max(1)));
+        Rectangle::new(loc, size)
+    }
+
+    fn visible_on_active_workspace(&self, window: &Window) -> bool {
+        self.managed(window)
+            .map(|entry| entry.workspace == self.active_workspace && !entry.minimized)
+            .unwrap_or(false)
+    }
+
+    pub fn switch_workspace(&mut self, workspace: usize) {
+        if workspace >= WORKSPACE_COUNT || workspace == self.active_workspace {
+            return;
+        }
+
+        self.save_active_locations();
+        let mapped = self.space.elements().cloned().collect::<Vec<_>>();
+        for window in mapped {
+            self.space.unmap_elem(&window);
+        }
+        self.active_workspace = workspace;
+
+        let ordered = self
+            .focus_stack
+            .iter()
+            .rev()
+            .filter(|window| {
+                self.managed(window)
+                    .map(|entry| entry.workspace == workspace && !entry.minimized)
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        for window in ordered {
+            if let Some(entry) = self.managed(&window) {
+                let location = entry.location;
+                self.space.map_element(window, location, false);
+            }
+        }
+
+        let next = self
+            .focus_stack
+            .iter()
+            .find(|window| {
+                self.managed(window)
+                    .map(|entry| entry.workspace == workspace)
+                    .unwrap_or(false)
+            })
+            .cloned();
+        match next {
+            Some(window) => self.focus_window(&window),
+            None => self.clear_keyboard_focus(),
+        }
+        self.broadcast_workspaces();
+        self.broadcast_windows();
+        self.broadcast_focus();
+        self.request_redraw();
+        tracing::info!(workspace, "switched workspace");
+    }
+
+    pub fn cycle_focus(&mut self, backward: bool) {
+        let candidates = self
+            .focus_stack
+            .iter()
+            .filter(|window| {
+                self.managed(window)
+                    .map(|entry| entry.workspace == self.active_workspace)
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        if candidates.is_empty() {
+            return;
+        }
+        let current = self
+            .focused
+            .as_ref()
+            .and_then(|focused| candidates.iter().position(|window| window == focused));
+        let Some(next) = layout::cycle_index(candidates.len(), current, backward) else {
+            return;
+        };
+        self.focus_window(&candidates[next]);
+    }
+
+    pub fn set_maximized(&mut self, window: &Window, maximized: bool) {
+        let Some(entry) = self.managed(window).cloned() else {
+            return;
+        };
+        if entry.workspace != self.active_workspace || entry.minimized {
+            return;
+        }
+        if maximized == (entry.mode == WindowMode::Maximized) {
+            return;
+        }
+
+        let area = self.work_area();
+        if maximized {
+            let location = self
+                .space
+                .element_location(window)
+                .unwrap_or(entry.location);
+            let size = window.geometry().size;
+            if let Some(entry) = self.managed_mut(window) {
+                entry.mode = WindowMode::Maximized;
+                entry.location = area.loc;
+                entry.restore_location = Some(location);
+                entry.restore_size = (size.w > 0 && size.h > 0).then_some(size);
+            }
+            self.space.map_element(window.clone(), area.loc, false);
+            if let Some(toplevel) = window.toplevel() {
+                toplevel.with_pending_state(|state| {
+                    state.states.set(xdg_toplevel::State::Maximized);
+                    state.size = Some(area.size);
+                });
+                let _ = toplevel.send_configure();
+            }
+            tracing::info!(?area, "maximized window");
+        } else {
+            let location = entry.restore_location.unwrap_or(entry.location);
+            let size = entry.restore_size;
+            if let Some(entry) = self.managed_mut(window) {
+                entry.mode = WindowMode::Normal;
+                entry.location = location;
+                entry.restore_location = None;
+                entry.restore_size = None;
+            }
+            self.space.map_element(window.clone(), location, false);
+            if let Some(toplevel) = window.toplevel() {
+                toplevel.with_pending_state(|state| {
+                    state.states.unset(xdg_toplevel::State::Maximized);
+                    state.size = size;
+                });
+                let _ = toplevel.send_configure();
+            }
+            tracing::info!(?location, "restored window");
+        }
+        self.focus_window(window);
+        self.broadcast_windows();
+        self.request_redraw();
+    }
+
+    pub fn toggle_maximized_focused(&mut self) {
+        let Some(window) = self.focused.clone() else {
+            return;
+        };
+        let maximized = self
+            .managed(&window)
+            .map(|entry| entry.mode == WindowMode::Maximized)
+            .unwrap_or(false);
+        self.set_maximized(&window, !maximized);
+    }
+
+    pub fn minimize_window(&mut self, window: &Window) {
+        let Some(entry) = self.managed(window).cloned() else {
+            return;
+        };
+        if entry.minimized || entry.workspace != self.active_workspace {
+            return;
+        }
+        let location = self
+            .space
+            .element_location(window)
+            .unwrap_or(entry.location);
+        if let Some(entry) = self.managed_mut(window) {
+            entry.location = location;
+            entry.minimized = true;
+        }
+        self.space.unmap_elem(window);
+        if self.focused.as_ref() == Some(window) {
+            self.focused = None;
+            self.refocus_topmost();
+        }
+        self.broadcast_windows();
+        self.broadcast_focus();
+        self.request_redraw();
+        tracing::info!("window minimized");
+    }
+
+    pub fn minimize_focused(&mut self) {
+        if let Some(window) = self.focused.clone() {
+            self.minimize_window(&window);
+        }
+    }
+
+    pub fn restore_or_minimize_focused(&mut self) {
+        let Some(window) = self.focused.clone() else {
+            return;
+        };
+        if self
+            .managed(&window)
+            .map(|entry| entry.mode == WindowMode::Maximized)
+            .unwrap_or(false)
+        {
+            self.set_maximized(&window, false);
+        } else {
+            self.minimize_window(&window);
+        }
+    }
+
+    pub fn move_focused_to_workspace(&mut self, workspace: usize) {
+        if workspace >= WORKSPACE_COUNT || workspace == self.active_workspace {
+            return;
+        }
+        let Some(window) = self.focused.clone() else {
+            return;
+        };
+        let Some(entry) = self.managed(&window).cloned() else {
+            return;
+        };
+        if entry.workspace != self.active_workspace {
+            return;
+        }
+        let location = self
+            .space
+            .element_location(&window)
+            .unwrap_or(entry.location);
+        if let Some(entry) = self.managed_mut(&window) {
+            entry.workspace = workspace;
+            entry.location = location;
+        }
+        self.space.unmap_elem(&window);
+        self.focused = None;
+        self.refocus_topmost();
+        self.broadcast_windows();
+        self.broadcast_focus();
+        self.request_redraw();
+        tracing::info!(workspace, "moved focused window to workspace");
+    }
+
+    pub fn output_geometry(&self) -> Rectangle<i32, Logical> {
+        self.space
+            .output_geometry(&self.output)
+            .unwrap_or_else(|| Rectangle::from_size(Size::from((1280, 800))))
+    }
+
+    pub fn window_for_surface(&self, surface: &WlSurface) -> Option<Window> {
+        self.space
+            .elements()
+            .find(|window| window.wl_surface().as_deref() == Some(surface))
+            .cloned()
+    }
+
+    pub fn focused_toplevel(&self) -> Option<ToplevelSurface> {
+        self.focused
+            .as_ref()
+            .and_then(|window| window.toplevel().cloned())
+    }
+
+    pub fn request_redraw(&mut self) {
+        self.redraw_needed = true;
+    }
+
+    pub fn close_focused(&mut self) {
+        if let Some(toplevel) = self.focused_toplevel() {
+            tracing::info!(id = ?toplevel.wl_surface().id(), "closing focused window");
+            toplevel.send_close();
+        }
+    }
+
+    /// Re-focus the most recently used non-minimized window on the active
+    /// workspace, or clear keyboard focus.
+    pub fn refocus_topmost(&mut self) {
+        let next = self
+            .focus_stack
+            .iter()
+            .find(|window| self.visible_on_active_workspace(window))
+            .cloned();
+        match next {
+            Some(window) => self.focus_window(&window),
+            None => self.clear_keyboard_focus(),
+        }
+    }
+
+    pub fn focus_window(&mut self, window: &Window) {
+        let Some(entry) = self.managed(window).cloned() else {
+            return;
+        };
+        if entry.workspace != self.active_workspace {
+            tracing::debug!("refusing to focus a window on an inactive workspace");
+            return;
+        }
+
+        if entry.minimized {
+            if let Some(entry) = self.managed_mut(window) {
+                entry.minimized = false;
+            }
+        }
+        if self.space.element_location(window).is_none() {
+            self.space
+                .map_element(window.clone(), entry.location, false);
+        }
+        self.space.raise_element(window, true);
+
+        let Some(surface) = window.wl_surface().map(|surface| surface.into_owned()) else {
+            return;
+        };
+        let serial = crate::input::next_serial();
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            keyboard.set_focus(self, Some(surface), serial);
+        }
+        self.focused = Some(window.clone());
+        self.focused_layer = None;
+        self.focus_stack.retain(|entry| entry != window);
+        self.focus_stack.insert(0, window.clone());
+        self.broadcast_windows();
+        self.broadcast_focus();
+
+        // `Window::set_activated` only changes pending state; push a configure
+        // for windows that already completed their initial configure.
+        let windows = self.space.elements().cloned().collect::<Vec<_>>();
+        for window in windows {
+            if let Some(toplevel) = window.toplevel() {
+                if toplevel.is_initial_configure_sent() {
+                    let _ = toplevel.send_pending_configure();
+                }
+            }
+        }
+    }
+
+    pub fn clear_keyboard_focus(&mut self) {
+        let serial = crate::input::next_serial();
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            keyboard.set_focus(self, None, serial);
+        }
+        self.focused = None;
+        self.focused_layer = None;
+    }
+
+    pub fn focus_layer(&mut self, layer: &LayerSurface) {
+        let serial = crate::input::next_serial();
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            keyboard.set_focus(self, Some(layer.wl_surface().clone()), serial);
+        }
+        self.focused = None;
+        self.focused_layer = Some(layer.clone());
+    }
+
+    pub fn layer_for_surface(&self, surface: &WlSurface) -> Option<LayerSurface> {
+        let map = layer_map_for_output(&self.output);
+        let layer = map
+            .layers()
+            .find(|layer| layer.wl_surface() == surface)
+            .cloned();
+        layer
+    }
+}
+
+impl CompositorHandler for State {
+    fn compositor_state(&mut self) -> &mut CompositorState {
+        &mut self.compositor_state
+    }
+
+    fn client_compositor_state<'a>(
+        &self,
+        client: &'a smithay::reexports::wayland_server::Client,
+    ) -> &'a CompositorClientState {
+        &client.get_data::<ClientState>().unwrap().compositor_state
+    }
+
+    fn commit(&mut self, surface: &WlSurface) {
+        on_commit_buffer_handler::<Self>(surface);
+        self.request_redraw();
+        self.popups.commit(surface);
+
+        let windows = self.space.elements().cloned().collect::<Vec<_>>();
+        for window in &windows {
+            if window.wl_surface().as_deref() == Some(surface) {
+                window.on_commit();
+            }
+        }
+
+        // Layer surfaces also need an initial configure after their first
+        // commit; `LayerMap::arrange` deliberately does not send one before
+        // that because the client may still be setting its size/anchors.
+        if let Some(layer) = self.layer_for_surface(surface) {
+            let initial_configure_sent = with_states(surface, |states| {
+                states
+                    .data_map
+                    .get::<LayerSurfaceData>()
+                    .map(|data| data.lock().unwrap().initial_configure_sent)
+                    .unwrap_or(false)
+            });
+            if initial_configure_sent {
+                let _ = layer.layer_surface().send_pending_configure();
+            } else {
+                layer.layer_surface().send_configure();
+            }
+            layer_map_for_output(&self.output).arrange();
+            self.request_redraw();
+            return;
+        }
+
+        // Popups need their initial configure from the compositor as well.
+        if let Some(popup) = self.popups.find_popup(surface) {
+            if let PopupKind::Xdg(popup) = popup {
+                if !popup.is_initial_configure_sent() {
+                    let _ = popup.send_configure();
+                }
+            }
+            return;
+        }
+
+        let Some(window) = windows
+            .iter()
+            .find(|window| window.wl_surface().as_deref() == Some(surface))
+            .cloned()
+        else {
+            return;
+        };
+
+        if let Some(toplevel) = window.toplevel() {
+            if !toplevel.is_initial_configure_sent() {
+                tracing::info!(id = ?toplevel.wl_surface().id(), "sending initial configure");
+                toplevel.send_configure();
+            }
+        }
+        if self.update_window_metadata(&window) {
+            self.broadcast_windows();
+        }
+
+        // The first commit is usually an empty one. Wait for a buffer before
+        // centering/cascading the window at its real size.
+        if let Some(index) = self
+            .pending_placements
+            .iter()
+            .position(|(pending, _)| pending == &window)
+        {
+            let bbox = window.bbox();
+            if bbox.size.w > 0 && bbox.size.h > 0 {
+                let (_, cascade_index) = self.pending_placements.remove(index);
+                let location = layout::cascade_position(
+                    self.output_geometry(),
+                    bbox.size,
+                    cascade_index,
+                    CASCADE_STEP,
+                );
+                self.space.map_element(window.clone(), location, false);
+                if let Some(entry) = self.managed_mut(&window) {
+                    entry.location = location;
+                }
+                tracing::info!(
+                    ?location,
+                    size = ?bbox.size,
+                    cascade_index,
+                    "placed new window"
+                );
+            }
+        }
+    }
+}
+
+impl OutputHandler for State {}
+
+impl BufferHandler for State {
+    fn buffer_destroyed(&mut self, _buffer: &wl_buffer::WlBuffer) {}
+}
+
+impl ShmHandler for State {
+    fn shm_state(&self) -> &ShmState {
+        &self.shm_state
+    }
+}
+
+impl SeatHandler for State {
+    type KeyboardFocus = WlSurface;
+    type PointerFocus = WlSurface;
+    type TouchFocus = WlSurface;
+
+    fn seat_state(&mut self) -> &mut SeatState<Self> {
+        &mut self.seat_state
+    }
+
+    fn focus_changed(&mut self, _seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        self.focused = focused.and_then(|surface| self.window_for_surface(surface));
+        self.focused_layer = if self.focused.is_some() {
+            None
+        } else {
+            focused.and_then(|surface| self.layer_for_surface(surface))
+        };
+    }
+
+    fn cursor_image(
+        &mut self,
+        _seat: &Seat<Self>,
+        _image: smithay::input::pointer::CursorImageStatus,
+    ) {
+        // The nested winit window keeps the host cursor visible. Rendering
+        // client-selected cursor surfaces is M1 work.
+    }
+}
+
+impl SelectionHandler for State {
+    type SelectionUserData = ();
+}
+
+impl DataDeviceHandler for State {
+    fn data_device_state(&self) -> &DataDeviceState {
+        &self.data_device_state
+    }
+}
+
+impl ClientDndGrabHandler for State {}
+impl ServerDndGrabHandler for State {
+    fn send(&mut self, _mime_type: String, _fd: std::os::unix::io::OwnedFd, _seat: Seat<Self>) {}
+}
+
+impl DmabufHandler for State {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.backend_data.dmabuf_state
+    }
+
+    fn dmabuf_imported(
+        &mut self,
+        _global: &DmabufGlobal,
+        dmabuf: Dmabuf,
+        notifier: ImportNotifier,
+    ) {
+        if self
+            .backend_data
+            .backend
+            .renderer()
+            .import_dmabuf(&dmabuf, None)
+            .is_ok()
+        {
+            let _ = notifier.successful::<Self>();
+        } else {
+            notifier.failed();
+        }
+    }
+}
+
+impl WlrLayerShellHandler for State {
+    fn shell_state(&mut self) -> &mut WlrLayerShellState {
+        &mut self.layer_shell_state
+    }
+
+    fn new_layer_surface(
+        &mut self,
+        surface: WlrLayerSurface,
+        output: Option<smithay::reexports::wayland_server::protocol::wl_output::WlOutput>,
+        _layer: Layer,
+        namespace: String,
+    ) {
+        let output = output
+            .and_then(|output| Output::from_resource(&output))
+            .unwrap_or_else(|| self.output.clone());
+        let layer = LayerSurface::new(surface, namespace.clone());
+        let mut map = layer_map_for_output(&output);
+        if let Err(err) = map.map_layer(&layer) {
+            tracing::warn!(?err, namespace, "failed to map layer surface");
+        } else {
+            tracing::info!(namespace, "mapped layer surface");
+        }
+        self.request_redraw();
+    }
+
+    fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
+        let mut map = layer_map_for_output(&self.output);
+        let layer = map
+            .layers()
+            .find(|layer| layer.layer_surface() == &surface)
+            .cloned();
+        if let Some(layer) = layer {
+            map.unmap_layer(&layer);
+        }
+        drop(map);
+        if self
+            .focused_layer
+            .as_ref()
+            .map(|layer| layer.layer_surface() == &surface)
+            .unwrap_or(false)
+        {
+            self.focused_layer = None;
+            self.refocus_topmost();
+        }
+        self.request_redraw();
+    }
+}
+
+impl XdgDecorationHandler for State {
+    fn new_decoration(&mut self, toplevel: ToplevelSurface) {
+        // M1 has no server-side decorations. Advertising client-side makes
+        // GTK/Qt draw their own title bars instead of waiting for a compositor
+        // frame that does not exist yet.
+        toplevel.with_pending_state(|state| {
+            state.decoration_mode = Some(DecorationMode::ClientSide);
+        });
+    }
+
+    fn request_mode(&mut self, toplevel: ToplevelSurface, mode: DecorationMode) {
+        let _ = mode;
+        toplevel.with_pending_state(|state| {
+            state.decoration_mode = Some(DecorationMode::ClientSide);
+        });
+        if toplevel.is_initial_configure_sent() {
+            let _ = toplevel.send_pending_configure();
+        }
+    }
+
+    fn unset_mode(&mut self, toplevel: ToplevelSurface) {
+        toplevel.with_pending_state(|state| {
+            state.decoration_mode = Some(DecorationMode::ClientSide);
+        });
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
+        }
+    }
+}
+
+smithay::delegate_compositor!(State);
+smithay::delegate_data_device!(State);
+smithay::delegate_dmabuf!(State);
+smithay::delegate_layer_shell!(State);
+smithay::delegate_output!(State);
+smithay::delegate_seat!(State);
+smithay::delegate_shm!(State);
+smithay::delegate_viewporter!(State);
+smithay::delegate_xdg_decoration!(State);
+smithay::delegate_xdg_shell!(State);
+
+fn window_metadata(window: &Window) -> (String, String) {
+    let Some(surface) = window.wl_surface() else {
+        return (String::new(), String::new());
+    };
+    with_states(surface.as_ref(), |states| {
+        let Some(data) = states.data_map.get::<XdgToplevelSurfaceData>() else {
+            return (String::new(), String::new());
+        };
+        let data = data.lock().unwrap();
+        (
+            data.title.clone().unwrap_or_default(),
+            data.app_id.clone().unwrap_or_default(),
+        )
+    })
+}

@@ -1,0 +1,33 @@
+#!/bin/sh
+# 看护 yimi-shell：崩溃后按指数退避重启，日志写到 ~/.local/state/yimi/shell.log。
+#
+# 用法（niri 里）：spawn-at-startup "yimi-shell-supervisor" "yimi-shell"
+# 日志超过 2MB 时轮转为 shell.log.1（只保留一份）。
+set -u
+
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/yimi"
+LOG="$STATE/shell.log"
+mkdir -p "$STATE" 2>/dev/null || true
+
+rotate() {
+    [ -f "$LOG" ] || return 0
+    size=$(wc -c < "$LOG" 2>/dev/null || echo 0)
+    if [ "$size" -gt 2097152 ]; then
+        mv -f "$LOG" "$LOG.1" 2>/dev/null || true
+    fi
+}
+
+delay=1
+while :; do
+    rotate
+    printf '[supervisor] %s start: %s\n' "$(date '+%F %T')" "$*" >> "$LOG"
+    "$@" >> "$LOG" 2>&1
+    code=$?
+    printf '[supervisor] %s exit=%s，%ss 后重启\n' "$(date '+%F %T')" "$code" "$delay" >> "$LOG"
+    sleep "$delay"
+    # 连续崩溃时退避到 30s，避免刷爆日志。
+    if [ "$delay" -lt 30 ]; then
+        delay=$((delay * 2))
+        [ "$delay" -gt 30 ] && delay=30
+    fi
+done

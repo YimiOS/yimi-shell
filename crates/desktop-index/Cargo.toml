@@ -1,0 +1,19 @@
+[package]
+name = "yimi-desktop-index"
+version = "0.1.0"
+description = "Shared XDG .desktop application catalog for Yimi Shell"
+authors = ["Yimi"]
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+gtk = { version = "0.18", optional = true }
+base64 = { version = "0.21", optional = true }
+
+[features]
+default = []
+# Icon lookup needs GTK's icon theme. Core scanning/launching does not.
+icons = ["dep:gtk", "dep:base64"]

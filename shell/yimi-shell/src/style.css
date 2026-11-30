@@ -1,0 +1,302 @@
+/* Phase 0 主题：先保证层级与可读性，颜色对齐 Semi 深色 token 的近值。
+   动画/逐像素复刻不在 Gate 0 范围内。 */
+
+window.panel-window,
+window.dock-window {
+  background-color: transparent;
+}
+
+.panel {
+  background-color: rgba(22, 22, 27, 0.94);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  padding: 0 12px;
+  color: #e8e8ee;
+  font-size: 13px;
+}
+
+.workspaces {
+  padding: 4px 0;
+}
+
+.workspace {
+  min-width: 24px;
+  min-height: 22px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 11px;
+  background-color: transparent;
+  background-image: none;
+  box-shadow: none;
+  color: #b9b9c4;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.workspace:hover {
+  background-color: rgba(255, 255, 255, 0.10);
+  color: #ffffff;
+}
+
+.workspace.focused {
+  background-color: #3d7eff;
+  color: #ffffff;
+}
+
+.workspace.focused:hover {
+  background-color: #5a92ff;
+}
+
+.panel-clock {
+  font-weight: 600;
+  color: #f2f2f7;
+}
+
+.dock {
+  background-color: rgba(22, 22, 27, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 16px;
+  padding: 5px 8px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+}
+
+.dock-button {
+  min-width: 40px;
+  min-height: 40px;
+  color: #e8e8ee;
+  border: none;
+  border-radius: 10px;
+  background-color: transparent;
+  background-image: none;
+  box-shadow: none;
+}
+
+.dock-button:hover {
+  background-color: rgba(255, 255, 255, 0.10);
+  color: #ffffff;
+}
+
+.dock-button:active {
+  background-color: rgba(255, 255, 255, 0.16);
+}
+
+.dock-fallback {
+  font-weight: 700;
+  color: #e8e8ee;
+}
+
+.dock-separator {
+  min-width: 1px;
+  margin: 8px 2px;
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
+/* ── Phase 2：Panel 左侧菜单与中间标题 ─────────────────────────── */
+
+.menu-button {
+  min-height: 24px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 8px;
+  background-color: transparent;
+  background-image: none;
+  box-shadow: none;
+  color: #e8e8ee;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.menu-button:hover {
+  background-color: rgba(255, 255, 255, 0.10);
+  color: #ffffff;
+}
+
+.window-title {
+  padding: 0 12px;
+  color: #c7c7d2;
+  font-size: 12px;
+}
+
+/* ── 托盘 / 系统状态 / 控制中心入口 ───────────────────────────── */
+
+.tray-button,
+.indicator-button,
+.panel-icon-button {
+  min-width: 26px;
+  min-height: 22px;
+  padding: 0 4px;
+  border: none;
+  border-radius: 7px;
+  background-color: transparent;
+  background-image: none;
+  box-shadow: none;
+  color: #d6d6e0;
+}
+
+.tray-button:hover,
+.indicator-button:hover,
+.panel-icon-button:hover {
+  background-color: rgba(255, 255, 255, 0.10);
+  color: #ffffff;
+}
+
+.tray-button:active,
+.indicator-button:active,
+.panel-icon-button:active {
+  background-color: rgba(255, 255, 255, 0.16);
+}
+
+.indicator-text {
+  font-size: 11px;
+  font-weight: 600;
+  color: inherit;
+}
+
+/* ── 系统菜单 / 控制中心 overlay ──────────────────────────────── */
+
+window.overlay-window,
+.overlay-catcher {
+  background-color: transparent;
+}
+
+.overlay-card {
+  background-color: rgba(26, 26, 32, 0.98);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  padding: 12px;
+  color: #e8e8ee;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.50);
+}
+
+.card-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: #f2f2f7;
+}
+
+.card-subtitle {
+  font-size: 11px;
+  color: #9a9aa8;
+}
+
+.card-section {
+  margin-top: 6px;
+  font-size: 11px;
+  letter-spacing: 0.4px;
+  color: #8f8f9d;
+}
+
+.card-kv {
+  padding: 1px 0;
+  font-size: 12px;
+}
+
+.card-key {
+  color: #8f8f9d;
+}
+
+.card-value {
+  color: #dcdce6;
+}
+
+.card-separator {
+  min-height: 1px;
+  margin: 6px 0;
+  background-color: rgba(255, 255, 255, 0.10);
+}
+
+.card-button {
+  padding: 7px 10px;
+  border: none;
+  border-radius: 8px;
+  background-color: transparent;
+  background-image: none;
+  box-shadow: none;
+  color: #e8e8ee;
+  font-size: 13px;
+}
+
+.card-button:hover {
+  background-color: rgba(255, 255, 255, 0.10);
+}
+
+.card-button.danger {
+  color: #ff8f8f;
+}
+
+.card-button.armed {
+  background-color: rgba(255, 80, 80, 0.20);
+  color: #ffd7d7;
+}
+
+
+.card-action {
+  min-height: 22px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background-color: rgba(255, 255, 255, 0.08);
+  background-image: none;
+  box-shadow: none;
+  color: #e8e8ee;
+  font-size: 12px;
+}
+
+.card-action:hover {
+  background-color: rgba(255, 255, 255, 0.16);
+}
+
+.card-action:disabled {
+  color: #77777f;
+}
+
+/* 托盘 dbusmenu 卡片：一层层向下钻，带“返回”行。 */
+.tray-menu-card {
+  padding: 6px;
+}
+
+.tray-menu-item {
+  min-height: 0;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 6px;
+  background-color: transparent;
+  background-image: none;
+  box-shadow: none;
+  color: #e8e8ee;
+  font-size: 13px;
+}
+
+.tray-menu-item:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+.tray-menu-item:disabled {
+  color: #77777f;
+}
+
+.tray-menu-separator {
+  min-height: 1px;
+  margin: 4px 6px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* ---- Dock Phase 3：运行指示点与右键菜单 ---- */
+.dock-dot {
+  min-width: 4px;
+  min-height: 4px;
+  border-radius: 2px;
+  background-color: rgba(232, 232, 238, 0.55);
+}
+
+.dock-dot.focused {
+  background-color: #3d7eff;
+}
+
+.dock-menu-card {
+  padding: 4px;
+}
+
+.dock-menu-card .tray-menu-item {
+  min-height: 26px;
+}

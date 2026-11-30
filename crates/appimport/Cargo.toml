@@ -1,0 +1,22 @@
+[package]
+name = "yimi-app-import"
+version = "0.1.0"
+description = "Import AppImage files into Yimi .iapp bundles"
+authors = ["Yimi"]
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "yimi_app_import"
+path = "src/lib.rs"
+
+[[bin]]
+name = "yimi-appimport"
+path = "src/bin/yimi-appimport.rs"
+
+[dependencies]
+base64 = "0.21"
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"

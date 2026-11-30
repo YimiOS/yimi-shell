@@ -1,0 +1,49 @@
+window.installer-window {
+  background-color: #16161b;
+}
+
+.installer-card {
+  background-color: #16161b;
+}
+
+.installer-name {
+  color: #f2f2f7;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.installer-detail {
+  color: rgba(232, 232, 238, 0.65);
+  font-size: 12px;
+}
+
+.installer-hint {
+  color: rgba(232, 232, 238, 0.55);
+  font-size: 12px;
+  margin-top: 6px;
+}
+
+.installer-status {
+  color: #9fd0ff;
+  font-size: 12px;
+}
+
+.installer-primary {
+  background-color: #3d7eff;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  color: #ffffff;
+  border-radius: 8px;
+  padding: 4px 16px;
+}
+
+.installer-secondary {
+  background-color: rgba(255, 255, 255, 0.08);
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  color: #e8e8ee;
+  border-radius: 8px;
+  padding: 4px 14px;
+}

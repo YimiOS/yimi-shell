@@ -1,0 +1,7 @@
+[package]
+name = "yimi-calc"
+description = "Yimi 表达式解析与格式化（Search 计算器与 Calculator 共用）"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.92"

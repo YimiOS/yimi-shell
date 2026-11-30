@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["yimi-compositor", "yimi-compositor-ipc"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85"
+
+# 合成器是交互延迟敏感的长生命周期进程：release 打开 LTO，debug 保持快编译。
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

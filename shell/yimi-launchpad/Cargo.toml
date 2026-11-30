@@ -1,0 +1,11 @@
+[package]
+name = "yimi-launchpad"
+description = "Yimi 原生启动台（GTK4 + gtk4-layer-shell）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gtk = { package = "gtk4", version = "0.11", features = ["v4_18"] }
+gtk4-layer-shell = "0.8"
+yimi-shell-core = { path = "../shell-core" }
