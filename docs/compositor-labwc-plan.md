@@ -15,10 +15,16 @@
 - 只参考行为、用 Rust/wlroots 独立实现：可继续保持 MIT。
 - 引入任何 labwc 源码前，先在提交/文档里明确许可边界。
 
+## 已完成（2026-11-30）
+
+- 采用 **labwc 0.8.3 fork**，放在 `compositor/labwc/`，保留 GPL-2.0 LICENSE。
+- `scripts/build-labwc.sh` 可构建；`scripts/run-labwc-nested.sh` 在 niri 里嵌套运行成功。
+- 初始 Yimi 配置在 `compositor/labwc/yimi/`：终端、`yimi-search`、`yimi-launchpad`、关闭窗口键位。
+
 ## 首批任务
 
-1. 在嵌套会话里运行 labwc，记录配置、窗口规则、layer-shell、输入和输出行为。
-2. 确定 fork labwc 还是 clean-room 重写；确定语言/构建系统/许可。
+1. ~~在嵌套会话里运行 labwc，记录配置、窗口规则、layer-shell、输入和输出行为。~~
+2. ~~确定 fork labwc；确定构建系统/许可。~~（当前为 C/meson fork）
 3. 先复现最小可用：xdg-shell、layer-shell、焦点、工作区、快捷键、输出。
 4. 接上 `yimi-shell` 的 `CompositorClient`（或等价 IPC），Panel/Dock 不改。
 5. 嵌套验证通过后，再做 DRM/TTY 测试，最后新增独立 session；保留 niri 回退。

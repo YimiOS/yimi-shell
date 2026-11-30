@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<labwc_config>
+  <theme>
+    <name>Yimi</name>
+    <cornerRadius>8</cornerRadius>
+    <font name="sans" size="10" />
+  </theme>
+
+  <keyboard>
+    <default />
+    <keybind key="W-Return">
+      <action name="Execute" command="/Applications/Terminal.mapp/bin/terminal" />
+    </keybind>
+    <keybind key="W-d">
+      <action name="Execute" command="yimi-search" />
+    </keybind>
+    <keybind key="W-S-d">
+      <action name="Execute" command="yimi-launchpad" />
+    </keybind>
+    <keybind key="W-q">
+      <action name="Close" />
+    </keybind>
+  </keyboard>
+
+  <mouse>
+    <default />
+  </mouse>
+</labwc_config>

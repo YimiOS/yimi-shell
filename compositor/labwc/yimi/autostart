@@ -1,0 +1,3 @@
+# Yimi labwc nested-session autostart.
+# Keep this minimal until yimi-shell has a labwc IPC adapter.
+mako >/dev/null 2>&1 &
