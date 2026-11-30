@@ -111,6 +111,9 @@ pub struct MoveState {
     pub start_pointer: Point<f64, Logical>,
     pub initial_location: Point<i32, Logical>,
     pub button: u32,
+    /// True when the compositor consumed the button (Super+drag); the client
+    /// never saw the press, so the release must not be forwarded either.
+    pub compositor_owned: bool,
 }
 
 /// A compositor-owned interactive resize.
@@ -121,6 +124,7 @@ pub struct ResizeState {
     pub initial: Rectangle<i32, Logical>,
     pub edges: xdg_toplevel::ResizeEdge,
     pub button: u32,
+    pub compositor_owned: bool,
 }
 
 pub struct BackendData {

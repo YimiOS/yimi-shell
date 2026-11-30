@@ -19,13 +19,14 @@ use smithay::{
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::{Logical, Physical, Point, Size, SERIAL_COUNTER},
+    utils::{Logical, Physical, Point, Rectangle, Size, SERIAL_COUNTER},
 };
 
 use crate::state::{PressState, State};
 
 /// Button code used when a move request arrives without a recorded press.
 pub const BTN_LEFT: u32 = 0x110;
+pub const BTN_RIGHT: u32 = 0x111;
 
 pub fn next_serial() -> smithay::utils::Serial {
     SERIAL_COUNTER.next_serial()
@@ -300,6 +301,51 @@ impl State {
                 }
             }
 
+            // Super+left = compositor-owned move; Super+right = compositor-owned
+            // resize. These work for clients without CSD and do not forward the
+            // press to the client.
+            if !pointer.is_grabbed() && layer.is_none() {
+                let logo = self
+                    .seat
+                    .get_keyboard()
+                    .map(|keyboard| keyboard.modifier_state().logo)
+                    .unwrap_or(false);
+                if logo && (button == BTN_LEFT || button == BTN_RIGHT) {
+                    if let Some(window) = self
+                        .space
+                        .element_under(location)
+                        .map(|(window, _)| window.clone())
+                    {
+                        if let Some(initial_location) = self.space.element_location(&window) {
+                            self.space.raise_element(&window, true);
+                            self.focus_window(&window);
+                            self.request_redraw();
+                            let initial = Rectangle::new(initial_location, window.geometry().size);
+                            if button == BTN_LEFT {
+                                self.moving = Some(crate::state::MoveState {
+                                    window,
+                                    start_pointer: location,
+                                    initial_location,
+                                    button,
+                                    compositor_owned: true,
+                                });
+                            } else {
+                                self.resizing = Some(crate::state::ResizeState {
+                                    window,
+                                    start_pointer: location,
+                                    initial,
+                                    edges: Self::resize_edge_for(location, initial),
+                                    button,
+                                    compositor_owned: true,
+                                });
+                            }
+                            pointer.frame(self);
+                            return;
+                        }
+                    }
+                }
+            }
+
             self.press = Some(PressState {
                 serial,
                 location,
@@ -319,8 +365,10 @@ impl State {
             let was_moving = self.moving.as_ref().map(|moving| moving.button) == Some(button);
             let was_resizing =
                 self.resizing.as_ref().map(|resizing| resizing.button) == Some(button);
+            let mut skip_forward = false;
             if was_moving {
                 if let Some(moving) = self.moving.take() {
+                    skip_forward |= moving.compositor_owned;
                     if let Some(region) =
                         crate::layout::snap_region(location, self.output_geometry())
                     {
@@ -329,7 +377,9 @@ impl State {
                 }
             }
             if was_resizing {
-                self.resizing = None;
+                if let Some(resizing) = self.resizing.take() {
+                    skip_forward |= resizing.compositor_owned;
+                }
             }
             if was_moving || was_resizing {
                 // Restore normal pointer focus now that the drag is over.
@@ -343,6 +393,10 @@ impl State {
                         time,
                     },
                 );
+            }
+            if skip_forward {
+                pointer.frame(self);
+                return;
             }
         }
 
@@ -401,6 +455,29 @@ impl State {
 
         pointer.axis(self, frame);
         pointer.frame(self);
+    }
+
+    fn resize_edge_for(
+        location: Point<f64, Logical>,
+        rect: Rectangle<i32, Logical>,
+    ) -> smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge {
+        use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge;
+        let edge = 24.0;
+        let left = location.x < rect.loc.x as f64 + edge;
+        let right = location.x > rect.loc.x as f64 + rect.size.w as f64 - edge;
+        let top = location.y < rect.loc.y as f64 + edge;
+        let bottom = location.y > rect.loc.y as f64 + rect.size.h as f64 - edge;
+        match (left, right, top, bottom) {
+            (true, _, true, _) => ResizeEdge::TopLeft,
+            (_, true, true, _) => ResizeEdge::TopRight,
+            (true, _, _, true) => ResizeEdge::BottomLeft,
+            (_, true, _, true) => ResizeEdge::BottomRight,
+            (true, false, false, false) => ResizeEdge::Left,
+            (false, true, false, false) => ResizeEdge::Right,
+            (false, false, true, false) => ResizeEdge::Top,
+            (false, false, false, true) => ResizeEdge::Bottom,
+            _ => ResizeEdge::BottomRight,
+        }
     }
 
     /// Topmost surface under a global logical position, including layer shells

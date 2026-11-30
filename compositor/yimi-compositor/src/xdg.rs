@@ -123,6 +123,7 @@ impl XdgShellHandler for State {
             start_pointer,
             initial_location,
             button,
+            compositor_owned: false,
         });
         tracing::info!(
             ?initial_location,
@@ -165,6 +166,7 @@ impl XdgShellHandler for State {
             initial: smithay::utils::Rectangle::new(location, size),
             edges,
             button,
+            compositor_owned: false,
         });
         self.request_redraw();
         tracing::info!(?edges, ?location, ?size, "starting interactive resize");
