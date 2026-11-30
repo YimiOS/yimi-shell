@@ -17,14 +17,9 @@ mkdir -p "$STATE" 2>/dev/null || true
 # 旧 supervisor 退出后新 supervisor 永远起不来。
 LOCK="${XDG_RUNTIME_DIR:-/tmp}/yimi-shell-supervisor.lock"
 if [ "${YIMI_SUPERVISOR_LOCKED:-0}" != 1 ] && command -v flock >/dev/null 2>&1; then
-    flock -n -o "$LOCK" env YIMI_SUPERVISOR_LOCKED=1 "$0" "$@"
-    code=$?
-    if [ "$code" -eq 1 ]; then
-        printf '[supervisor] %s another supervisor holds %s, exit\n' \
-            "$(date '+%F %T')" "$LOCK" >> "$LOG"
-        exit 0
-    fi
-    exit "$code"
+    # exec: 外层脚本被 flock 替换，不会留下第二个 shell 进程。
+    # 锁忙时 flock 直接以 1 退出；这时说明已有 supervisor 在跑。
+    exec flock -n -o "$LOCK" env YIMI_SUPERVISOR_LOCKED=1 "$0" "$@"
 fi
 trap 'exit 0' TERM INT
 
