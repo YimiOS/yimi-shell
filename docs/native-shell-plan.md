@@ -21,11 +21,11 @@ C++/Qt6 只在原生原型达不到视觉/性能目标时评估，见 §9。
 
 ### 1.1 Tauri Shell 已完成
 
-- [apps/panel](../apps/panel)：顶栏、系统菜单、控制中心、系统状态、StatusNotifier 托盘。
-- [apps/dock](../apps/dock)：三段式 Dock、真实图标、右键菜单、固定项持久化。
-- [apps/launcher](../apps/launcher)：Search/Spotlight MVP。
-- [apps/launchpad](../apps/launchpad)：Launchpad 网格、分页、文件夹、`layout.toml`。
-- [crates/desktop-index](../crates/desktop-index)：应用扫描、图标、启动、`.mapp`/`.iapp`。
+- [apps/panel](https://github.com/YimiOS/yimi-apps/tree/main/apps/panel)：顶栏、系统菜单、控制中心、系统状态、StatusNotifier 托盘。
+- [apps/dock](https://github.com/YimiOS/yimi-apps/tree/main/apps/dock)：三段式 Dock、真实图标、右键菜单、固定项持久化。
+- [apps/launcher](https://github.com/YimiOS/yimi-apps/tree/main/apps/launcher)：Search/Spotlight MVP。
+- [apps/launchpad](https://github.com/YimiOS/yimi-apps/tree/main/apps/launchpad)：Launchpad 网格、分页、文件夹、`layout.toml`。
+- [crates/desktop-index](https://github.com/YimiOS/yimi-apps/tree/main/crates/desktop-index)：应用扫描、图标、启动、`.mapp`/`.iapp`。
 - [session/niri.kdl](../session/niri.kdl)：启动 `yimi-panel`、`yimi-dock`、`fcitx5`、`mako`。
 - 当前分支：`refactor/extract-apps-to-packages`；工作树在基线提交后应为 clean。
 
