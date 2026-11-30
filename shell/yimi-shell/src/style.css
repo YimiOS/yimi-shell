@@ -1,5 +1,6 @@
-/* Phase 0 主题：先保证层级与可读性，颜色对齐 Semi 深色 token 的近值。
-   动画/逐像素复刻不在 Gate 0 范围内。 */
+/* Yimi Shell — TDesign dark token 近值。
+   品牌蓝 #0052d9 / hover #266fe8；背景 #181818；容器 #1f1f1f / 浮层 #242424；
+   文字 0.90 / 0.70 / 0.55 / 0.35；圆角 6 / 8 / 12。先可用，再做动效。 */
 
 window.panel-window,
 window.dock-window {
@@ -7,10 +8,10 @@ window.dock-window {
 }
 
 .panel {
-  background-color: rgba(22, 22, 27, 0.94);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  background-color: rgba(31, 31, 31, 0.96);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
   padding: 0 12px;
-  color: #e8e8ee;
+  color: rgba(255, 255, 255, 0.90);
   font-size: 13px;
 }
 
@@ -23,38 +24,38 @@ window.dock-window {
   min-height: 22px;
   padding: 0 8px;
   border: none;
-  border-radius: 11px;
+  border-radius: 6px;
   background-color: transparent;
   background-image: none;
   box-shadow: none;
-  color: #b9b9c4;
+  color: rgba(255, 255, 255, 0.55);
   font-size: 12px;
   font-weight: 600;
 }
 
 .workspace:hover {
-  background-color: rgba(255, 255, 255, 0.10);
+  background-color: rgba(255, 255, 255, 0.08);
   color: #ffffff;
 }
 
 .workspace.focused {
-  background-color: #3d7eff;
+  background-color: #0052d9;
   color: #ffffff;
 }
 
 .workspace.focused:hover {
-  background-color: #5a92ff;
+  background-color: #266fe8;
 }
 
 .panel-clock {
   font-weight: 600;
-  color: #f2f2f7;
+  color: rgba(255, 255, 255, 0.92);
 }
 
 .dock {
-  background-color: rgba(22, 22, 27, 0.94);
+  background-color: rgba(31, 31, 31, 0.96);
   border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 16px;
+  border-radius: 12px;
   padding: 5px 8px;
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
 }
@@ -62,26 +63,26 @@ window.dock-window {
 .dock-button {
   min-width: 40px;
   min-height: 40px;
-  color: #e8e8ee;
+  color: rgba(255, 255, 255, 0.90);
   border: none;
-  border-radius: 10px;
+  border-radius: 6px;
   background-color: transparent;
   background-image: none;
   box-shadow: none;
 }
 
 .dock-button:hover {
-  background-color: rgba(255, 255, 255, 0.10);
+  background-color: rgba(255, 255, 255, 0.08);
   color: #ffffff;
 }
 
 .dock-button:active {
-  background-color: rgba(255, 255, 255, 0.16);
+  background-color: rgba(255, 255, 255, 0.12);
 }
 
 .dock-fallback {
   font-weight: 700;
-  color: #e8e8ee;
+  color: rgba(255, 255, 255, 0.90);
 }
 
 .dock-separator {
@@ -96,23 +97,23 @@ window.dock-window {
   min-height: 24px;
   padding: 0 10px;
   border: none;
-  border-radius: 8px;
+  border-radius: 6px;
   background-color: transparent;
   background-image: none;
   box-shadow: none;
-  color: #e8e8ee;
+  color: rgba(255, 255, 255, 0.90);
   font-size: 12px;
   font-weight: 600;
 }
 
 .menu-button:hover {
-  background-color: rgba(255, 255, 255, 0.10);
+  background-color: rgba(255, 255, 255, 0.08);
   color: #ffffff;
 }
 
 .window-title {
   padding: 0 12px;
-  color: #c7c7d2;
+  color: rgba(255, 255, 255, 0.70);
   font-size: 12px;
 }
 
@@ -125,24 +126,24 @@ window.dock-window {
   min-height: 22px;
   padding: 0 4px;
   border: none;
-  border-radius: 7px;
+  border-radius: 6px;
   background-color: transparent;
   background-image: none;
   box-shadow: none;
-  color: #d6d6e0;
+  color: rgba(255, 255, 255, 0.72);
 }
 
 .tray-button:hover,
 .indicator-button:hover,
 .panel-icon-button:hover {
-  background-color: rgba(255, 255, 255, 0.10);
+  background-color: rgba(255, 255, 255, 0.08);
   color: #ffffff;
 }
 
 .tray-button:active,
 .indicator-button:active,
 .panel-icon-button:active {
-  background-color: rgba(255, 255, 255, 0.16);
+  background-color: rgba(255, 255, 255, 0.12);
 }
 
 .indicator-text {
@@ -159,30 +160,30 @@ window.overlay-window,
 }
 
 .overlay-card {
-  background-color: rgba(26, 26, 32, 0.98);
+  background-color: rgba(36, 36, 36, 0.98);
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 12px;
   padding: 12px;
-  color: #e8e8ee;
+  color: rgba(255, 255, 255, 0.90);
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.50);
 }
 
 .card-title {
   font-size: 14px;
   font-weight: 600;
-  color: #f2f2f7;
+  color: rgba(255, 255, 255, 0.92);
 }
 
 .card-subtitle {
   font-size: 11px;
-  color: #9a9aa8;
+  color: rgba(255, 255, 255, 0.55);
 }
 
 .card-section {
   margin-top: 6px;
   font-size: 11px;
   letter-spacing: 0.4px;
-  color: #8f8f9d;
+  color: rgba(255, 255, 255, 0.55);
 }
 
 .card-kv {
@@ -191,32 +192,32 @@ window.overlay-window,
 }
 
 .card-key {
-  color: #8f8f9d;
+  color: rgba(255, 255, 255, 0.55);
 }
 
 .card-value {
-  color: #dcdce6;
+  color: rgba(255, 255, 255, 0.90);
 }
 
 .card-separator {
   min-height: 1px;
   margin: 6px 0;
-  background-color: rgba(255, 255, 255, 0.10);
+  background-color: rgba(255, 255, 255, 0.08);
 }
 
 .card-button {
   padding: 7px 10px;
   border: none;
-  border-radius: 8px;
+  border-radius: 6px;
   background-color: transparent;
   background-image: none;
   box-shadow: none;
-  color: #e8e8ee;
+  color: rgba(255, 255, 255, 0.90);
   font-size: 13px;
 }
 
 .card-button:hover {
-  background-color: rgba(255, 255, 255, 0.10);
+  background-color: rgba(255, 255, 255, 0.08);
 }
 
 .card-button.danger {
@@ -237,16 +238,16 @@ window.overlay-window,
   background-color: rgba(255, 255, 255, 0.08);
   background-image: none;
   box-shadow: none;
-  color: #e8e8ee;
+  color: rgba(255, 255, 255, 0.90);
   font-size: 12px;
 }
 
 .card-action:hover {
-  background-color: rgba(255, 255, 255, 0.16);
+  background-color: rgba(255, 255, 255, 0.12);
 }
 
 .card-action:disabled {
-  color: #77777f;
+  color: rgba(255, 255, 255, 0.35);
 }
 
 /* 托盘 dbusmenu 卡片：一层层向下钻，带“返回”行。 */
@@ -262,7 +263,7 @@ window.overlay-window,
   background-color: transparent;
   background-image: none;
   box-shadow: none;
-  color: #e8e8ee;
+  color: rgba(255, 255, 255, 0.90);
   font-size: 13px;
 }
 
@@ -272,7 +273,7 @@ window.overlay-window,
 }
 
 .tray-menu-item:disabled {
-  color: #77777f;
+  color: rgba(255, 255, 255, 0.35);
 }
 
 .tray-menu-separator {
@@ -290,7 +291,7 @@ window.overlay-window,
 }
 
 .dock-dot.focused {
-  background-color: #3d7eff;
+  background-color: #0052d9;
 }
 
 .dock-menu-card {

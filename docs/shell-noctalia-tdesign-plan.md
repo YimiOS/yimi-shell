@@ -47,5 +47,6 @@ Tauri 应用继续使用 TDesign React；GTK 应用继续 `yimi-appkit`。两者
 ## 当前状态
 
 - Shell 已修复第二个实例误弹系统菜单/控制中心的问题。
+- TDesign 深色 token 第一版已落到 `shell/yimi-shell/src/style.css`：品牌蓝、分层中性色、圆角 6/8/12、间距与字号统一。
 - 当前仍是 niri + yimi-shell；合成器在 `Yimi-shell/compositor/yimi-compositor` 按 Umbriel stacking 推进。
-- 本文只记录方向；具体 UI 改造在后续提交中逐步落地。
+- 仍需逐项验收：托盘/菜单/控制中心/Launcher 的视觉一致性和对比度。
