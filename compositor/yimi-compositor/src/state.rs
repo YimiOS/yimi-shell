@@ -465,6 +465,25 @@ impl State {
         }
     }
 
+    /// Apply a stacking drop zone, resizing and moving the window in one step.
+    pub fn snap_window(&mut self, window: &Window, region: layout::SnapRegion) {
+        let target = layout::snap_geometry(self.work_area(), region);
+        if let Some(toplevel) = window.toplevel() {
+            toplevel.with_pending_state(|state| {
+                state.size = Some(target.size);
+                state.states.unset(xdg_toplevel::State::Maximized);
+            });
+            let _ = toplevel.send_configure();
+        }
+        self.space.map_element(window.clone(), target.loc, false);
+        if let Some(entry) = self.managed_mut(window) {
+            entry.location = target.loc;
+            entry.mode = WindowMode::Normal;
+        }
+        self.request_redraw();
+        tracing::info!(?region, ?target, "snapped window");
+    }
+
     pub fn work_area(&self) -> Rectangle<i32, Logical> {
         let output = self.output_geometry();
         let map = layer_map_for_output(&self.output);

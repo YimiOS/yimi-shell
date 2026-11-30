@@ -320,7 +320,13 @@ impl State {
             let was_resizing =
                 self.resizing.as_ref().map(|resizing| resizing.button) == Some(button);
             if was_moving {
-                self.moving = None;
+                if let Some(moving) = self.moving.take() {
+                    if let Some(region) =
+                        crate::layout::snap_region(location, self.output_geometry())
+                    {
+                        self.snap_window(&moving.window, region);
+                    }
+                }
             }
             if was_resizing {
                 self.resizing = None;

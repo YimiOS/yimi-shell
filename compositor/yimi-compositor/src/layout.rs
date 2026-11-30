@@ -90,6 +90,81 @@ pub fn drag_position(
     (initial_location.to_f64() + (current_pointer - start_pointer)).to_i32_round()
 }
 
+/// A half/quarter placement selected by dragging a window to an edge/corner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapRegion {
+    LeftHalf,
+    RightHalf,
+    TopHalf,
+    BottomHalf,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+/// Pick a drop zone from the pointer position. The outer 18% (minimum 24px)
+/// of each edge activates half/quarter placement; the center returns `None`.
+pub fn snap_region(
+    pointer: Point<f64, Logical>,
+    output: Rectangle<i32, Logical>,
+) -> Option<SnapRegion> {
+    let edge_x = (output.size.w as f64 * 0.18)
+        .max(24.0)
+        .min(output.size.w as f64 / 3.0);
+    let edge_y = (output.size.h as f64 * 0.18)
+        .max(24.0)
+        .min(output.size.h as f64 / 3.0);
+    let left = pointer.x < output.loc.x as f64 + edge_x;
+    let right = pointer.x > output.loc.x as f64 + output.size.w as f64 - edge_x;
+    let top = pointer.y < output.loc.y as f64 + edge_y;
+    let bottom = pointer.y > output.loc.y as f64 + output.size.h as f64 - edge_y;
+
+    match (left, right, top, bottom) {
+        (true, _, true, _) => Some(SnapRegion::TopLeft),
+        (_, true, true, _) => Some(SnapRegion::TopRight),
+        (true, _, _, true) => Some(SnapRegion::BottomLeft),
+        (_, true, _, true) => Some(SnapRegion::BottomRight),
+        (true, false, false, false) => Some(SnapRegion::LeftHalf),
+        (false, true, false, false) => Some(SnapRegion::RightHalf),
+        (false, false, true, false) => Some(SnapRegion::TopHalf),
+        (false, false, false, true) => Some(SnapRegion::BottomHalf),
+        _ => None,
+    }
+}
+
+/// Compute the target rectangle for a drop zone inside the usable area.
+pub fn snap_geometry(area: Rectangle<i32, Logical>, region: SnapRegion) -> Rectangle<i32, Logical> {
+    let half_w = (area.size.w / 2).max(1);
+    let half_h = (area.size.h / 2).max(1);
+    let (loc, size) = match region {
+        SnapRegion::LeftHalf => (area.loc, (half_w, area.size.h)),
+        SnapRegion::RightHalf => (
+            Point::from((area.loc.x + half_w, area.loc.y)),
+            (area.size.w - half_w, area.size.h),
+        ),
+        SnapRegion::TopHalf => (area.loc, (area.size.w, half_h)),
+        SnapRegion::BottomHalf => (
+            Point::from((area.loc.x, area.loc.y + half_h)),
+            (area.size.w, area.size.h - half_h),
+        ),
+        SnapRegion::TopLeft => (area.loc, (half_w, half_h)),
+        SnapRegion::TopRight => (
+            Point::from((area.loc.x + half_w, area.loc.y)),
+            (area.size.w - half_w, half_h),
+        ),
+        SnapRegion::BottomLeft => (
+            Point::from((area.loc.x, area.loc.y + half_h)),
+            (half_w, area.size.h - half_h),
+        ),
+        SnapRegion::BottomRight => (
+            Point::from((area.loc.x + half_w, area.loc.y + half_h)),
+            (area.size.w - half_w, area.size.h - half_h),
+        ),
+    };
+    Rectangle::new(loc, Size::from(size))
+}
+
 /// Interactive resize geometry for a floating window.
 ///
 /// `edges` are booleans for left/right/top/bottom; the caller passes the
@@ -276,5 +351,44 @@ mod tests {
         );
         assert_eq!(size, (64, 64).into());
         assert_eq!(loc, (136, 136).into());
+    }
+
+    #[test]
+    fn snap_region_detects_edges_and_corners() {
+        let out = output();
+        assert_eq!(
+            snap_region((5.0, 400.0).into(), out),
+            Some(SnapRegion::LeftHalf)
+        );
+        assert_eq!(
+            snap_region((1270.0, 400.0).into(), out),
+            Some(SnapRegion::RightHalf)
+        );
+        assert_eq!(
+            snap_region((640.0, 5.0).into(), out),
+            Some(SnapRegion::TopHalf)
+        );
+        assert_eq!(
+            snap_region((640.0, 795.0).into(), out),
+            Some(SnapRegion::BottomHalf)
+        );
+        assert_eq!(
+            snap_region((5.0, 5.0).into(), out),
+            Some(SnapRegion::TopLeft)
+        );
+        assert_eq!(snap_region((640.0, 400.0).into(), out), None);
+    }
+
+    #[test]
+    fn snap_geometry_makes_halves_and_quarters() {
+        let out = output();
+        assert_eq!(
+            snap_geometry(out, SnapRegion::LeftHalf),
+            Rectangle::new((0, 0).into(), (640, 800).into())
+        );
+        assert_eq!(
+            snap_geometry(out, SnapRegion::TopRight),
+            Rectangle::new((640, 0).into(), (640, 400).into())
+        );
     }
 }
