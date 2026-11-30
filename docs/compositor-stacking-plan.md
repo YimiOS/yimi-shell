@@ -35,12 +35,13 @@
 - 已接 xdg-shell `resize_request`：拖动窗口边缘/角落可实时 configure 新尺寸，最小 64x64。
 - 已接拖动释放 drop zones：左/右半屏、上/下半屏、四个角 1/4 屏，目标区域使用 layer-shell 的 usable area。
 - 已接 **Super+左键拖动移动**、**Super+右键拖动缩放**；不依赖客户端 CSD，也不会把按键转发给客户端。
+- 已接 xdg-shell `parent()` 对话框居中；父窗口不存在时退回 stacking 放置。
 
 ## 下一步
 
 1. ~~边缘/角落 drop zones~~（半屏、四分之一屏）；已在拖动释放时落地。
 2. ~~无边框拖动（Super+拖动）~~；标题栏/装饰仍待做。
-3. ~~交互式 resize~~；对话框相对父窗口居中。
+3. ~~交互式 resize~~；~~对话框相对父窗口居中~~。
 4. 方向焦点按几何位置排序。
 5. 接 `yimi-shell` 的 `CompositorClient`，再做 DRM/TTY 与独立 session。
 

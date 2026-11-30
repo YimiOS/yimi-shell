@@ -103,6 +103,20 @@ pub enum SnapRegion {
     BottomRight,
 }
 
+/// Center a child (dialog) over its parent, clamped to the output.
+pub fn center_over(
+    parent: Rectangle<i32, Logical>,
+    child: Size<i32, Logical>,
+    output: Rectangle<i32, Logical>,
+) -> Point<i32, Logical> {
+    let max_x = output.loc.x + (output.size.w - child.w).max(0);
+    let max_y = output.loc.y + (output.size.h - child.h).max(0);
+    Point::from((
+        (parent.loc.x + (parent.size.w - child.w) / 2).clamp(output.loc.x, max_x),
+        (parent.loc.y + (parent.size.h - child.h) / 2).clamp(output.loc.y, max_y),
+    ))
+}
+
 /// Pick a drop zone from the pointer position. The outer 18% (minimum 24px)
 /// of each edge activates half/quarter placement; the center returns `None`.
 pub fn snap_region(
@@ -389,6 +403,24 @@ mod tests {
         assert_eq!(
             snap_geometry(out, SnapRegion::TopRight),
             Rectangle::new((640, 0).into(), (640, 400).into())
+        );
+    }
+
+    #[test]
+    fn dialog_is_centered_over_parent() {
+        let parent = Rectangle::new((300, 200).into(), (500, 400).into());
+        assert_eq!(
+            center_over(parent, (200, 100).into(), output()),
+            Point::from((450, 350))
+        );
+    }
+
+    #[test]
+    fn dialog_center_is_clamped_to_output() {
+        let parent = Rectangle::new((1200, 700).into(), (200, 100).into());
+        assert_eq!(
+            center_over(parent, (300, 200).into(), output()),
+            Point::from((980, 600))
         );
     }
 }

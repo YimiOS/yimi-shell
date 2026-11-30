@@ -932,12 +932,24 @@ impl CompositorHandler for State {
                         Some(Rectangle::new(loc, other.bbox().size))
                     })
                     .collect();
-                let location = layout::stacking_position(
-                    self.output_geometry(),
-                    bbox.size,
-                    &existing,
-                    CASCADE_STEP,
-                );
+                let parent_rect = window
+                    .toplevel()
+                    .and_then(|toplevel| toplevel.parent())
+                    .and_then(|surface| self.window_for_surface(&surface))
+                    .and_then(|parent| {
+                        let loc = self.space.element_location(&parent)?;
+                        Some(Rectangle::new(loc, parent.bbox().size))
+                    });
+                let location = if let Some(parent) = parent_rect {
+                    layout::center_over(parent, bbox.size, self.output_geometry())
+                } else {
+                    layout::stacking_position(
+                        self.output_geometry(),
+                        bbox.size,
+                        &existing,
+                        CASCADE_STEP,
+                    )
+                };
                 self.space.map_element(window.clone(), location, false);
                 if let Some(entry) = self.managed_mut(&window) {
                     entry.location = location;
