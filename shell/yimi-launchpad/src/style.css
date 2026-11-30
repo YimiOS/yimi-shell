@@ -1,10 +1,10 @@
 window.launchpad-window {
-  background-color: rgba(14, 14, 18, 0.72);
+  background-color: rgba(24, 24, 24, 0.82);
 }
 
 .launchpad {
-  background-color: rgba(14, 14, 18, 0.72);
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  background-color: rgba(24, 24, 24, 0.82);
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
 }
 
 .lp-header {
@@ -12,44 +12,44 @@ window.launchpad-window {
 }
 
 .lp-title {
-  color: #f2f2f7;
+  color: rgba(255, 255, 255, 0.92);
   font-size: 17px;
   font-weight: 600;
 }
 
 entry.lp-search {
-  background-color: rgba(255, 255, 255, 0.10);
+  background-color: rgba(255, 255, 255, 0.08);
   background-image: none;
   border: none;
-  border-radius: 10px;
-  color: #f2f2f7;
+  border-radius: 6px;
+  color: rgba(255, 255, 255, 0.92);
   padding: 4px 10px;
 }
 
 entry.lp-search > text {
   background-color: transparent;
-  color: #f2f2f7;
+  color: rgba(255, 255, 255, 0.92);
 }
 
 window.launchpad-window entry {
-  background-color: rgba(255, 255, 255, 0.10);
+  background-color: rgba(255, 255, 255, 0.08);
   background-image: none;
   border: none;
   box-shadow: none;
-  color: #f2f2f7;
+  color: rgba(255, 255, 255, 0.92);
 }
 
 window.launchpad-window entry > text {
   background-color: transparent;
-  color: #f2f2f7;
+  color: rgba(255, 255, 255, 0.92);
 }
 
 .lp-back {
   min-width: 30px;
   min-height: 30px;
   border-radius: 15px;
-  color: #e8e8ee;
-  background-color: rgba(255, 255, 255, 0.10);
+  color: rgba(255, 255, 255, 0.90);
+  background-color: rgba(255, 255, 255, 0.08);
   background-image: none;
   border: none;
   box-shadow: none;
@@ -63,12 +63,12 @@ window.launchpad-window entry > text {
   min-width: 110px;
   min-height: 96px;
   padding: 8px 4px;
-  border-radius: 14px;
+  border-radius: 12px;
   background-color: transparent;
   background-image: none;
   border: none;
   box-shadow: none;
-  color: #e8e8ee;
+  color: rgba(255, 255, 255, 0.90);
 }
 
 .lp-tile:hover {
@@ -76,23 +76,23 @@ window.launchpad-window entry > text {
 }
 
 .lp-tile:active {
-  background-color: rgba(255, 255, 255, 0.14);
+  background-color: rgba(255, 255, 255, 0.12);
 }
 
 .lp-label {
-  color: #e8e8ee;
+  color: rgba(255, 255, 255, 0.90);
   font-size: 12px;
 }
 
 .lp-folder {
-  color: #f2f2f7;
+  color: rgba(255, 255, 255, 0.92);
 }
 
 .lp-running-dot {
   min-width: 5px;
   min-height: 5px;
   border-radius: 3px;
-  background-color: #3d7eff;
+  background-color: #0052d9;
 }
 
 .lp-dots {

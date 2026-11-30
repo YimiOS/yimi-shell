@@ -3,9 +3,9 @@ window.search-window {
 }
 
 .search-card {
-  background-color: rgba(22, 22, 27, 0.97);
-  border: 1px solid rgba(255, 255, 255, 0.10);
-  border-radius: 14px;
+  background-color: rgba(36, 36, 36, 0.98);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
   padding: 6px;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
 }
@@ -16,13 +16,13 @@ window.search-window {
   background-image: none;
   border: none;
   box-shadow: none;
-  color: #f2f2f7;
+  color: rgba(255, 255, 255, 0.92);
   font-size: 15px;
   min-height: 30px;
 }
 
 .search-entry text {
-  color: #f2f2f7;
+  color: rgba(255, 255, 255, 0.92);
 }
 
 .search-list {
@@ -31,33 +31,33 @@ window.search-window {
 
 .search-list row {
   background-color: transparent;
-  border-radius: 9px;
+  border-radius: 6px;
 }
 
 .search-row {
-  border-radius: 9px;
+  border-radius: 6px;
   padding: 4px 6px;
 }
 
 .search-row:hover {
-  background-color: rgba(255, 255, 255, 0.06);
+  background-color: rgba(255, 255, 255, 0.12);
 }
 
 .search-row:selected {
-  background-color: rgba(61, 126, 255, 0.28);
+  background-color: rgba(0, 82, 217, 0.28);
 }
 
 .search-title {
-  color: #f2f2f7;
+  color: rgba(255, 255, 255, 0.92);
   font-size: 13px;
 }
 
 .search-subtitle {
-  color: rgba(232, 232, 238, 0.62);
+  color: rgba(255, 255, 255, 0.62);
   font-size: 11px;
 }
 
 .search-empty {
-  color: rgba(232, 232, 238, 0.55);
+  color: rgba(255, 255, 255, 0.55);
   font-size: 13px;
 }

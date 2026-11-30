@@ -1,35 +1,35 @@
 window.installer-window {
-  background-color: #16161b;
+  background-color: #1f1f1f;
 }
 
 .installer-card {
-  background-color: #16161b;
+  background-color: #1f1f1f;
 }
 
 .installer-name {
-  color: #f2f2f7;
+  color: rgba(255, 255, 255, 0.92);
   font-size: 17px;
   font-weight: 600;
 }
 
 .installer-detail {
-  color: rgba(232, 232, 238, 0.65);
+  color: rgba(255, 255, 255, 0.65);
   font-size: 12px;
 }
 
 .installer-hint {
-  color: rgba(232, 232, 238, 0.55);
+  color: rgba(255, 255, 255, 0.55);
   font-size: 12px;
   margin-top: 6px;
 }
 
 .installer-status {
-  color: #9fd0ff;
+  color: #266fe8;
   font-size: 12px;
 }
 
 .installer-primary {
-  background-color: #3d7eff;
+  background-color: #0052d9;
   background-image: none;
   border: none;
   box-shadow: none;
@@ -43,7 +43,7 @@ window.installer-window {
   background-image: none;
   border: none;
   box-shadow: none;
-  color: #e8e8ee;
+  color: rgba(255, 255, 255, 0.90);
   border-radius: 8px;
   padding: 4px 14px;
 }
