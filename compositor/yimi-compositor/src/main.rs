@@ -45,7 +45,7 @@ use smithay::{
     wayland::dmabuf::DmabufState,
 };
 
-use state::{ClientState, State};
+use state::{BackendData, ClientState, State, WinitData};
 
 struct Options {
     socket: Option<String>,
@@ -245,11 +245,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (ipc_sender, ipc_receiver) = channel();
     let ipc_handle = ipc::start(&ipc_path, ipc_sender)?;
 
+    let backend_data = BackendData::Winit(WinitData {
+        backend,
+        damage_tracker: smithay::backend::renderer::damage::OutputDamageTracker::from_output(
+            &output,
+        ),
+    });
+
     let mut state = State::new(
         display_handle.clone(),
         socket_name.clone(),
         output,
-        backend,
+        backend_data,
         shm_formats,
         dmabuf_state,
         dmabuf_global,

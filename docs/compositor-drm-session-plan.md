@@ -29,6 +29,8 @@ State（协议/窗口/工作区）
 
 1. **preflight**：`compositor/scripts/check-drm-session.sh`，确认设备/库/seat。
 2. **后端抽象**：`BackendData::{Winit,Drm}`，winit 路径保持可回退。
+   - 已完成 `BackendData::Winit(WinitData)`，`dmabuf_state` 移到 `State`，输入路径暴露
+     `handle_input`；`Drm` variant 和驱动代码是下一步。
 3. **DRM 最小路径**：
    - `LibSeatSession`
    - `UdevBackend` + 第一块 GPU

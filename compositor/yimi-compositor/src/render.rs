@@ -25,7 +25,7 @@ smithay::backend::renderer::element::render_elements! {
     Custom=&'a SolidColorRenderElement,
 }
 
-use crate::{state::State, state::WindowMode};
+use crate::state::{BackendData, State, WindowMode};
 
 const CLEAR_COLOR: Color32F = Color32F::new(0.08, 0.09, 0.11, 1.0);
 
@@ -51,10 +51,12 @@ pub fn render(state: &mut State) -> Result<bool, Box<dyn std::error::Error>> {
         ..
     } = state;
 
-    let age = backend_data.backend.buffer_age().unwrap_or(0);
+    let BackendData::Winit(winit) = backend_data;
+
+    let age = winit.backend.buffer_age().unwrap_or(0);
 
     let damage = {
-        let (renderer, mut framebuffer) = backend_data.backend.bind()?;
+        let (renderer, mut framebuffer) = winit.backend.bind()?;
         let space_elements =
             space_render_elements::<GlesRenderer, Window, _>(renderer, [&*space], output, 1.0)?;
         let preview = snap_preview.as_ref().map(|preview| {
@@ -128,7 +130,7 @@ pub fn render(state: &mut State) -> Result<bool, Box<dyn std::error::Error>> {
         for border in &border_elements {
             elements.push(YimiRenderElements::Custom(border));
         }
-        let result = backend_data.damage_tracker.render_output(
+        let result = winit.damage_tracker.render_output(
             renderer,
             &mut framebuffer,
             age,
@@ -148,6 +150,6 @@ pub fn render(state: &mut State) -> Result<bool, Box<dyn std::error::Error>> {
         window.send_frame(output, time, None, |_, _| Some(output.clone()));
     }
 
-    backend_data.backend.submit(Some(&damage))?;
+    winit.backend.submit(Some(&damage))?;
     Ok(true)
 }

@@ -43,6 +43,12 @@ impl State {
         }
     }
 
+    /// Feed a non-winit backend (libinput/DRM) into the shared input path.
+    #[allow(dead_code)] // used by the upcoming DRM backend
+    pub fn handle_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        self.on_input(event);
+    }
+
     fn on_resized(&mut self, size: Size<i32, Physical>) {
         if size.w <= 0 || size.h <= 0 {
             return;

@@ -134,11 +134,15 @@ pub struct SnapPreview {
     pub location: Point<i32, Logical>,
 }
 
-pub struct BackendData {
+pub struct WinitData {
     pub backend: WinitGraphicsBackend<GlesRenderer>,
     pub damage_tracker: OutputDamageTracker,
-    pub dmabuf_state: DmabufState,
-    pub _dmabuf_global: DmabufGlobal,
+}
+
+/// Output backend. The DRM variant will be added next to `Winit`; keeping the
+/// enum here means protocol/window state does not know which backend is active.
+pub enum BackendData {
+    Winit(WinitData),
 }
 
 #[derive(Default)]
@@ -157,6 +161,8 @@ pub struct State {
     pub popups: PopupManager,
     pub output: Output,
     pub backend_data: BackendData,
+    pub dmabuf_state: DmabufState,
+    pub _dmabuf_global: DmabufGlobal,
 
     pub compositor_state: CompositorState,
     pub data_device_state: DataDeviceState,
@@ -197,7 +203,7 @@ impl State {
         display_handle: DisplayHandle,
         socket_name: String,
         output: Output,
-        backend: WinitGraphicsBackend<GlesRenderer>,
+        backend_data: BackendData,
         shm_formats: Vec<smithay::reexports::wayland_server::protocol::wl_shm::Format>,
         dmabuf_state: DmabufState,
         dmabuf_global: DmabufGlobal,
@@ -224,8 +230,6 @@ impl State {
         seat.add_keyboard(Default::default(), 200, 25)
             .expect("failed to initialize the seat keyboard");
 
-        let damage_tracker = OutputDamageTracker::from_output(&output);
-
         let mut space = Space::default();
         space.map_output(&output, (0, 0));
 
@@ -236,12 +240,9 @@ impl State {
             space,
             popups: PopupManager::default(),
             output,
-            backend_data: BackendData {
-                backend,
-                damage_tracker,
-                dmabuf_state,
-                _dmabuf_global: dmabuf_global,
-            },
+            backend_data,
+            dmabuf_state,
+            _dmabuf_global: dmabuf_global,
             compositor_state,
             data_device_state,
             shm_state,
@@ -1119,7 +1120,7 @@ impl ServerDndGrabHandler for State {
 
 impl DmabufHandler for State {
     fn dmabuf_state(&mut self) -> &mut DmabufState {
-        &mut self.backend_data.dmabuf_state
+        &mut self.dmabuf_state
     }
 
     fn dmabuf_imported(
@@ -1128,13 +1129,14 @@ impl DmabufHandler for State {
         dmabuf: Dmabuf,
         notifier: ImportNotifier,
     ) {
-        if self
-            .backend_data
-            .backend
-            .renderer()
-            .import_dmabuf(&dmabuf, None)
-            .is_ok()
-        {
+        let imported = match &mut self.backend_data {
+            BackendData::Winit(winit) => winit
+                .backend
+                .renderer()
+                .import_dmabuf(&dmabuf, None)
+                .is_ok(),
+        };
+        if imported {
             let _ = notifier.successful::<Self>();
         } else {
             notifier.failed();
