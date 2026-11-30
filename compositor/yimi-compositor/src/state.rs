@@ -76,6 +76,7 @@ pub const WORKSPACE_COUNT: usize = 4;
 pub enum WindowMode {
     Normal,
     Maximized,
+    Fullscreen,
 }
 
 /// Compositor-side state for a toplevel, independent of whether it is currently
@@ -584,6 +585,9 @@ impl State {
         if entry.workspace != self.active_workspace || entry.minimized {
             return;
         }
+        if entry.mode == WindowMode::Fullscreen {
+            return;
+        }
         if maximized == (entry.mode == WindowMode::Maximized) {
             return;
         }
@@ -645,6 +649,78 @@ impl State {
         self.set_maximized(&window, !maximized);
     }
 
+    pub fn set_fullscreen(&mut self, window: &Window, fullscreen: bool) {
+        let Some(entry) = self.managed(window).cloned() else {
+            return;
+        };
+        if entry.workspace != self.active_workspace || entry.minimized {
+            return;
+        }
+        if fullscreen == (entry.mode == WindowMode::Fullscreen) {
+            return;
+        }
+
+        let area = self.output_geometry();
+        if fullscreen {
+            let location = self
+                .space
+                .element_location(window)
+                .unwrap_or(entry.location);
+            let size = window.geometry().size;
+            if let Some(entry) = self.managed_mut(window) {
+                // Keep the pre-fullscreen geometry only when coming from Normal;
+                // a maximized window already has restore fields.
+                if entry.mode == WindowMode::Normal {
+                    entry.restore_location = Some(location);
+                    entry.restore_size = (size.w > 0 && size.h > 0).then_some(size);
+                }
+                entry.mode = WindowMode::Fullscreen;
+                entry.location = area.loc;
+            }
+            self.space.map_element(window.clone(), area.loc, false);
+            if let Some(toplevel) = window.toplevel() {
+                toplevel.with_pending_state(|state| {
+                    state.states.set(xdg_toplevel::State::Fullscreen);
+                    state.size = Some(area.size);
+                });
+                let _ = toplevel.send_configure();
+            }
+            tracing::info!(?area, "entered fullscreen");
+        } else {
+            let location = entry.restore_location.unwrap_or(entry.location);
+            let size = entry.restore_size;
+            if let Some(entry) = self.managed_mut(window) {
+                entry.mode = WindowMode::Normal;
+                entry.location = location;
+                entry.restore_location = None;
+                entry.restore_size = None;
+            }
+            self.space.map_element(window.clone(), location, false);
+            if let Some(toplevel) = window.toplevel() {
+                toplevel.with_pending_state(|state| {
+                    state.states.unset(xdg_toplevel::State::Fullscreen);
+                    state.size = size;
+                });
+                let _ = toplevel.send_configure();
+            }
+            tracing::info!(?location, "left fullscreen");
+        }
+        self.focus_window(window);
+        self.broadcast_windows();
+        self.request_redraw();
+    }
+
+    pub fn toggle_fullscreen_focused(&mut self) {
+        let Some(window) = self.focused.clone() else {
+            return;
+        };
+        let fullscreen = self
+            .managed(&window)
+            .map(|entry| entry.mode == WindowMode::Fullscreen)
+            .unwrap_or(false);
+        self.set_fullscreen(&window, !fullscreen);
+    }
+
     pub fn minimize_window(&mut self, window: &Window) {
         let Some(entry) = self.managed(window).cloned() else {
             return;
@@ -681,11 +757,10 @@ impl State {
         let Some(window) = self.focused.clone() else {
             return;
         };
-        if self
-            .managed(&window)
-            .map(|entry| entry.mode == WindowMode::Maximized)
-            .unwrap_or(false)
-        {
+        let mode = self.managed(&window).map(|entry| entry.mode);
+        if mode == Some(WindowMode::Fullscreen) {
+            self.set_fullscreen(&window, false);
+        } else if mode == Some(WindowMode::Maximized) {
             self.set_maximized(&window, false);
         } else {
             self.minimize_window(&window);

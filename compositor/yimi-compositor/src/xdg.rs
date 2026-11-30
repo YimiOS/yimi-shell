@@ -203,20 +203,15 @@ impl XdgShellHandler for State {
         surface: ToplevelSurface,
         _output: Option<smithay::reexports::wayland_server::protocol::wl_output::WlOutput>,
     ) {
-        surface.with_pending_state(|state| {
-            state.states.unset(xdg_toplevel::State::Fullscreen);
-            state.fullscreen_output = None;
-            state.size = None;
-        });
-        let _ = surface.send_pending_configure();
+        if let Some(window) = self.window_for_surface(surface.wl_surface()) {
+            self.set_fullscreen(&window, true);
+        }
     }
 
     fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
-        surface.with_pending_state(|state| {
-            state.states.unset(xdg_toplevel::State::Fullscreen);
-            state.fullscreen_output = None;
-        });
-        let _ = surface.send_pending_configure();
+        if let Some(window) = self.window_for_surface(surface.wl_surface()) {
+            self.set_fullscreen(&window, false);
+        }
     }
 
     fn minimize_request(&mut self, surface: ToplevelSurface) {

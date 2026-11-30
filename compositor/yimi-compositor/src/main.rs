@@ -86,6 +86,11 @@ OPTIONS:
 
 SHORTCUTS:
     Alt+F4 / Super+Q    Close the focused window
+    Super+F             Toggle fullscreen
+    Super+Up            Toggle maximize
+    Super+Down          Restore / minimize
+    Super+Ctrl+Arrows   Snap to half screen
+    Super+Ctrl+1..4     Snap to quarter screen
     Drag a title bar    Move a floating window (client-side move request)
 "
 }

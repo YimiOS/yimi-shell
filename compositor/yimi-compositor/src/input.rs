@@ -155,6 +155,7 @@ impl State {
                         Keysym::Up => state.toggle_maximized_focused(),
                         Keysym::Down => state.restore_or_minimize_focused(),
                         Keysym::h | Keysym::H => state.minimize_focused(),
+                        Keysym::f | Keysym::F => state.toggle_fullscreen_focused(),
                         _ => return FilterResult::Forward,
                     }
                     return FilterResult::Intercept(());

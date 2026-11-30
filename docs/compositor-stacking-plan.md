@@ -37,6 +37,7 @@
 - 已接 **Super+左键拖动移动**、**Super+右键拖动缩放**；不依赖客户端 CSD，也不会把按键转发给客户端。
 - 已接 xdg-shell `parent()` 对话框居中；父窗口不存在时退回 stacking 放置。
 - 已接键盘吸附：`Super+Ctrl+←/→/↑/↓` 半屏，`Super+Ctrl+1..4` 四个角。
+- 已接全屏：xdg-shell `fullscreen_request`/`unfullscreen_request` 与 `Super+F`；退出全屏恢复原位置/尺寸。
 
 ## 下一步
 
