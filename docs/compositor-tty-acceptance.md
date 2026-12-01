@@ -122,9 +122,13 @@ niri/Plasma；现有会话都没有被删除。
 DRM 后端现在会绘制**软件光标**：
 
 - 客户端设置的 cursor surface（GTK/Qt 的文本、缩放、手型等）直接渲染；
-- 命名光标（Named）从 `XCURSOR_THEME` / GTK `gtk-cursor-theme-name` 读取
-  Xcursor 主题（本机 niri 是 `default`/Adwaita，GTK 设置是 `breeze_cursors`）；
-- 主题里找不到时才回退到内置箭头；`Hidden` 时隐藏。
+- 命名光标按系统设置解析 Xcursor 主题，优先级：
+  `YIMI_CURSOR_THEME/SIZE` → `XCURSOR_THEME/SIZE` → GTK
+  `gtk-cursor-theme-name/size` → KDE `kcminputrc [Mouse] cursorTheme/cursorSize` →
+  `default`/Adwaita；
+- 选中的主题和尺寸会通过 `XCURSOR_THEME`/`XCURSOR_SIZE` 传给合成器启动的
+  Shell 和应用，避免桌面/应用各用一套；
+- 主题里找不到该图标才回退到内置箭头；`Hidden` 时隐藏。
 
 验收时确认光标样式和当前桌面一致、热点正确；如果移动鼠标但光标不动，先看是否
 `cursor_status` 被设为 `Hidden`。光标绘制在所有窗口/Panel/Dock 之上；硬件

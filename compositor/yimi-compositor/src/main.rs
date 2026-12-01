@@ -367,7 +367,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     println!("Yimi compositor ready; {}x{}", size.0, size.1);
     tracing::info!(socket = %state.socket_name, size = ?size, "compositor ready");
 
-    let mut children = spawn_commands(&options.commands, &socket_name);
+    let cursor_theme = state.cursor_theme.theme_name().to_string();
+    let cursor_size = state.cursor_theme.size();
+    let mut children = spawn_commands(&options.commands, &socket_name, &cursor_theme, cursor_size);
     let mut frame_count: u64 = 0;
 
     match runtime {
@@ -534,7 +536,12 @@ fn bind_socket(
     }
 }
 
-fn spawn_commands(commands: &[String], socket_name: &str) -> Vec<Child> {
+fn spawn_commands(
+    commands: &[String],
+    socket_name: &str,
+    cursor_theme: &str,
+    cursor_size: u32,
+) -> Vec<Child> {
     let mut children = Vec::new();
     for command in commands {
         let result = Command::new("sh")
@@ -543,6 +550,10 @@ fn spawn_commands(commands: &[String], socket_name: &str) -> Vec<Child> {
             .env("WAYLAND_DISPLAY", socket_name)
             .env("GDK_BACKEND", "wayland")
             .env("QT_QPA_PLATFORM", "wayland")
+            // Keep toolkit clients on the same cursor theme as the compositor,
+            // even when GTK/Qt settings would otherwise pick another default.
+            .env("XCURSOR_THEME", cursor_theme)
+            .env("XCURSOR_SIZE", cursor_size.to_string())
             .env_remove("DISPLAY")
             .spawn();
         match result {

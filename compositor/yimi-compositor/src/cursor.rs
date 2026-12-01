@@ -23,48 +23,80 @@ pub struct CursorFrame {
 /// Cursor theme lookup with a per-icon cache.
 pub struct CursorTheme {
     theme: XCursorTheme,
+    fallback_theme: Option<XCursorTheme>,
+    name: String,
     size: u32,
     cache: HashMap<CursorIcon, Option<Rc<CursorFrame>>>,
     fallback: Rc<CursorFrame>,
 }
 
 impl CursorTheme {
-    /// Load `XCURSOR_THEME` / `XCURSOR_SIZE`, then the GTK settings, then the
-    /// Xcursor `default` theme (which usually inherits Adwaita).
+    /// Resolve the cursor theme from the system settings and load it.
+    ///
+    /// Precedence: Yimi override, XCURSOR_* environment, GTK settings, KDE
+    /// `kcminputrc`, then the Xcursor `default` theme (usually Adwaita).
     pub fn load() -> Self {
-        let size = env::var("XCURSOR_SIZE")
-            .ok()
-            .and_then(|value| value.parse::<u32>().ok())
-            .or_else(|| {
-                gtk_cursor_setting("gtk-cursor-theme-size")
-                    .and_then(|value| value.parse::<u32>().ok())
-            })
-            .filter(|size| *size > 0)
-            .unwrap_or(24);
+        let (requested, name_source) = resolve_name();
+        let (size, size_source) = resolve_size();
 
-        let name = env::var("XCURSOR_THEME")
-            .ok()
-            .filter(|name| !name.is_empty())
-            .or_else(|| gtk_cursor_setting("gtk-cursor-theme-name"))
-            .unwrap_or_else(|| "default".to_string());
+        let mut name = requested;
+        let mut theme = load_theme(&name);
+        if theme.is_none() {
+            for candidate in ["default", "Adwaita"] {
+                if let Some(candidate_theme) = load_theme(candidate) {
+                    name = candidate.to_string();
+                    theme = Some(candidate_theme);
+                    break;
+                }
+            }
+        }
+        let theme = theme.unwrap_or_else(|| XCursorTheme::load(&name));
+        let fallback_theme = if name != "default" {
+            load_theme("default")
+        } else {
+            None
+        };
 
-        tracing::info!(theme = %name, size, "loaded cursor theme");
+        tracing::info!(
+            theme = %name,
+            size,
+            name_source,
+            size_source,
+            "resolved cursor theme"
+        );
+
         let fallback = Rc::new(CursorFrame {
             buffer: fallback_cursor_buffer(),
             hotspot: Point::from((0, 0)),
         });
 
         let mut cursor = Self {
-            theme: XCursorTheme::load(&name),
+            theme,
+            fallback_theme,
+            name,
             size,
             cache: HashMap::new(),
             fallback,
         };
         let default = cursor.cursor(CursorIcon::Default);
         if Rc::ptr_eq(&default, &cursor.fallback) {
-            tracing::warn!(theme = %name, size, "no theme image for default cursor; using fallback");
+            tracing::warn!(
+                theme = %cursor.name,
+                size = cursor.size,
+                "no theme image for default cursor; using built-in fallback"
+            );
         }
         cursor
+    }
+
+    /// Theme name that was actually loaded; exported to child processes.
+    pub fn theme_name(&self) -> &str {
+        &self.name
+    }
+
+    /// Nominal cursor size in logical pixels.
+    pub fn size(&self) -> u32 {
+        self.size
     }
 
     /// Resolve an icon, preferring the theme and falling back to the built-in
@@ -82,7 +114,12 @@ impl CursorTheme {
     fn load_icon(&self, icon: CursorIcon) -> Option<CursorFrame> {
         let names = std::iter::once(icon.name()).chain(icon.alt_names().iter().copied());
         for name in names {
-            let Some(path) = self.theme.load_icon(name) else {
+            let path = self.theme.load_icon(name).or_else(|| {
+                self.fallback_theme
+                    .as_ref()
+                    .and_then(|theme| theme.load_icon(name))
+            });
+            let Some(path) = path else {
                 continue;
             };
             let Ok(bytes) = fs::read(&path) else {
@@ -125,26 +162,111 @@ impl CursorTheme {
     }
 }
 
-fn gtk_cursor_setting(key: &str) -> Option<String> {
-    let config = env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+fn resolve_name() -> (String, &'static str) {
+    if let Some(value) = env_nonempty("YIMI_CURSOR_THEME") {
+        return (value, "YIMI_CURSOR_THEME");
+    }
+    if let Some(value) = env_nonempty("XCURSOR_THEME") {
+        return (value, "XCURSOR_THEME");
+    }
+    if let Some(value) = gtk_cursor_setting("gtk-cursor-theme-name") {
+        return (value, "gtk-settings");
+    }
+    if let Some(value) = kde_cursor_setting("cursorTheme") {
+        return (value, "kcminputrc");
+    }
+    ("default".to_string(), "default")
+}
 
+fn resolve_size() -> (u32, &'static str) {
+    if let Some(value) = env_nonempty("YIMI_CURSOR_SIZE").and_then(|value| parse_size(&value)) {
+        return (value, "YIMI_CURSOR_SIZE");
+    }
+    if let Some(value) = env_nonempty("XCURSOR_SIZE").and_then(|value| parse_size(&value)) {
+        return (value, "XCURSOR_SIZE");
+    }
+    if let Some(value) =
+        gtk_cursor_setting("gtk-cursor-theme-size").and_then(|value| parse_size(&value))
+    {
+        return (value, "gtk-settings");
+    }
+    if let Some(value) = kde_cursor_setting("cursorSize").and_then(|value| parse_size(&value)) {
+        return (value, "kcminputrc");
+    }
+    (24, "default")
+}
+
+fn env_nonempty(key: &str) -> Option<String> {
+    env::var(key).ok().filter(|value| !value.is_empty())
+}
+
+fn parse_size(value: &str) -> Option<u32> {
+    value.trim().parse::<u32>().ok().filter(|size| *size > 0)
+}
+
+fn load_theme(name: &str) -> Option<XCursorTheme> {
+    let theme = XCursorTheme::load(name);
+    theme.load_icon("default").map(|_| theme)
+}
+
+fn gtk_cursor_setting(key: &str) -> Option<String> {
+    let config = config_home()?;
     for relative in ["gtk-4.0/settings.ini", "gtk-3.0/settings.ini"] {
         let Ok(text) = fs::read_to_string(config.join(relative)) else {
             continue;
         };
-        for line in text.lines() {
-            let line = line.trim();
-            if line.starts_with('#') {
-                continue;
-            }
-            if let Some((name, value)) = line.split_once('=') {
-                if name.trim() == key {
-                    let value = value.trim();
-                    if !value.is_empty() {
-                        return Some(value.to_string());
-                    }
+        if let Some(value) = ini_value(&text, "Settings", key) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn kde_cursor_setting(key: &str) -> Option<String> {
+    let mut candidates = Vec::new();
+    if let Some(config) = config_home() {
+        candidates.push(config.join("kcminputrc"));
+    }
+    candidates.push(PathBuf::from("/etc/xdg/kcminputrc"));
+    for path in candidates {
+        let Ok(text) = fs::read_to_string(path) else {
+            continue;
+        };
+        if let Some(value) = ini_value(&text, "Mouse", key) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn config_home() -> Option<PathBuf> {
+    env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+}
+
+fn ini_value(text: &str, section: &str, key: &str) -> Option<String> {
+    let mut current = "";
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(name) = line
+            .strip_prefix('[')
+            .and_then(|line| line.strip_suffix(']'))
+        {
+            current = name.trim();
+            continue;
+        }
+        if current != section {
+            continue;
+        }
+        if let Some((name, value)) = line.split_once('=') {
+            if name.trim() == key {
+                let value = value.trim();
+                if !value.is_empty() {
+                    return Some(value.to_string());
                 }
             }
         }
@@ -249,5 +371,20 @@ mod tests {
         assert_eq!(data[data.len() - 1], 0);
         let opaque = data.chunks_exact(4).filter(|pixel| pixel[3] == 255).count();
         assert!(opaque > 40, "arrow should be visible, got {opaque} pixels");
+    }
+
+    #[test]
+    fn ini_values_require_the_right_section() {
+        let text =
+            "[Settings]\ngtk-cursor-theme-name=breeze_cursors\n[Mouse]\ncursorTheme=Breeze_Light\n";
+        assert_eq!(
+            ini_value(text, "Settings", "gtk-cursor-theme-name").as_deref(),
+            Some("breeze_cursors")
+        );
+        assert_eq!(
+            ini_value(text, "Mouse", "cursorTheme").as_deref(),
+            Some("Breeze_Light")
+        );
+        assert_eq!(ini_value(text, "Mouse", "gtk-cursor-theme-name"), None);
     }
 }
