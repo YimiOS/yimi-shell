@@ -142,6 +142,17 @@ impl State {
                     }
                 }
 
+                if modifiers.logo && shift && matches!(symbol, Keysym::E | Keysym::e) {
+                    tracing::info!("quit shortcut pressed; stopping compositor");
+                    state.running = false;
+                    return FilterResult::Intercept(());
+                }
+
+                if modifiers.logo && shift && matches!(symbol, Keysym::R | Keysym::r) {
+                    state.respawn_shell();
+                    return FilterResult::Intercept(());
+                }
+
                 if modifiers.logo && modifiers.shift {
                     let delta = match symbol {
                         Keysym::Left => Some(-1),

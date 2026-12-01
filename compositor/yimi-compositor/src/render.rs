@@ -174,7 +174,7 @@ fn render_drm(
         border_rect,
         &border_buffers,
     )?;
-    let cursor = cursor_element(renderer, cursor_status, cursor_location, cursor_theme)?;
+    let cursor = cursor_element(renderer, cursor_status, cursor_location, cursor_theme);
     // `DrmCompositor` expects front-to-back order. The cursor is the front-most
     // element; focus border and drop preview sit above windows, below cursor.
     let mut elements = Vec::with_capacity(space_elements.len() + solids.len() + 1);
@@ -324,16 +324,16 @@ fn cursor_element(
     status: &CursorImageStatus,
     location: Point<f64, Logical>,
     cursor_theme: &mut CursorTheme,
-) -> Result<Option<CursorElement>, Box<dyn std::error::Error>> {
+) -> Option<CursorElement> {
     match status {
-        CursorImageStatus::Hidden => Ok(None),
+        CursorImageStatus::Hidden => None,
         CursorImageStatus::Named(icon) => {
             let frame = cursor_theme.cursor(*icon);
             let origin = Point::<f64, Physical>::from((
                 location.x - f64::from(frame.hotspot.x),
                 location.y - f64::from(frame.hotspot.y),
             ));
-            let element = MemoryRenderBufferRenderElement::from_buffer(
+            match MemoryRenderBufferRenderElement::from_buffer(
                 renderer,
                 origin,
                 &frame.buffer,
@@ -341,9 +341,13 @@ fn cursor_element(
                 None,
                 None,
                 Kind::Unspecified,
-            )
-            .map_err(|err| std::io::Error::other(format!("cursor import failed: {err:?}")))?;
-            Ok(Some(CursorElement::Default(element)))
+            ) {
+                Ok(element) => Some(CursorElement::Default(element)),
+                Err(err) => {
+                    tracing::warn!(?err, "failed to import cursor image; skipping cursor");
+                    None
+                }
+            }
         }
         CursorImageStatus::Surface(surface) => {
             let hotspot = with_states(surface, |states| {
@@ -366,13 +370,14 @@ fn cursor_element(
                     1.0,
                     Kind::Unspecified,
                 )
-            })
-            .map_err(|err| {
-                std::io::Error::other(format!("cursor surface import failed: {err:?}"))
-            })?;
+            });
             match element {
-                Some(element) => Ok(Some(CursorElement::Surface(element))),
-                None => Ok(None),
+                Ok(Some(element)) => Some(CursorElement::Surface(element)),
+                Ok(None) => None,
+                Err(err) => {
+                    tracing::warn!(?err, "failed to import cursor surface; skipping cursor");
+                    None
+                }
             }
         }
     }

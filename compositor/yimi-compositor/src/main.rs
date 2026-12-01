@@ -125,6 +125,8 @@ SHORTCUTS:
     Super+Down          Restore / minimize
     Super+Ctrl+Arrows   Snap to half screen
     Super+Ctrl+1..4     Snap to quarter screen
+    Super+Shift+E       Quit the compositor (works even if yimi-shell is down)
+    Super+Shift+R       Restart yimi-shell if Panel/Dock disappeared
     Super+Shift+Left/Right  Move window to previous/next workspace
     Drag a title bar    Move a floating window (client-side move request)
 "
@@ -500,8 +502,11 @@ fn render_once(state: &mut State, frame_count: &mut u64) -> bool {
             true
         }
         Err(err) => {
-            tracing::error!(?err, "render failed");
-            false
+            // A bad frame must not take down the whole session: losing the
+            // compositor kills Panel/Dock and leaves no way to log out.
+            tracing::error!(?err, "render failed; keeping the session alive");
+            state.redraw_needed = false;
+            true
         }
     }
 }

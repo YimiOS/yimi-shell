@@ -92,9 +92,11 @@ compositor/run-drm.sh
 | 7 | Shell Dock | 底部 Dock 出现；点击启动/聚焦 Terminal、Files |
 | 8 | IPC | Panel 工作区与焦点标题随窗口变化（Smithay adapter，不回退 niri） |
 | 9 | VT 切换 | `Ctrl+Alt+F1` 回 niri，再 `Ctrl+Alt+F3` 回来：画面恢复、输入恢复 |
-| 10 | 退出 | 本终端 `Ctrl+C`；日志 `compositor shutting down`；回到 TTY |
+| 10 | 退出 | `Super+Shift+E` 或本终端 `Ctrl+C`；日志 `compositor shutting down`；回到 TTY/SDDM |
+| 11 | 恢复 | Shell 崩溃后 1s 自动重启；也可 `Super+Shift+R` 手动重启 Shell；`Super+Shift+E` 退出合成器回 SDDM |
 
-VT 切换时日志应出现：
+会话日志在 `~/.local/state/yimi/compositor/session.log`（超过 2MB 轮转为 `.1`），
+合成器、Shell 和子进程的 stderr 都在里面。VT 切换时日志应出现：
 
 ```text
 DRM session paused
@@ -147,7 +149,9 @@ cursor plane 仍是后续优化。
 | Panel/Dock 不出现 | Shell 回退到了 niri；确认 `YIMI_COMPOSITOR=smithay` 且 IPC 路径一致，查 Shell 日志 |
 | VT 切回黑屏 | 记录 `DRM session paused/activated` 日志；当前 `activate(false)` 还未在真实 VT 上验证 |
 
-退出后如果 TTY 没有恢复，切回 niri（Ctrl+Alt+F1）或 `sudo systemctl restart getty@tty3`。
+退出后如果 TTY/SDDM 没有恢复，优先按 `Super+Shift+E` 退出合成器；仍无响应时
+`Ctrl+Alt+F2` 进 TTY 执行 `pkill yimi-compositor`，再 `sudo systemctl restart sddm`。
+查看 `~/.local/state/yimi/compositor/session.log` 的 panic/render/error 行。
 
 ## 7. 失败回退
 

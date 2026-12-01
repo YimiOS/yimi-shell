@@ -283,6 +283,35 @@ impl State {
         }
     }
 
+    /// Restart yimi-shell after the Shell process died. The Shell is usually
+    /// launched as a child command; the compositor keeps this escape hatch so a
+    /// crash does not leave the session without Panel/Dock.
+    pub fn respawn_shell(&self) {
+        let shell = std::env::var("YIMI_SHELL_BIN")
+            .unwrap_or_else(|_| "/usr/local/bin/yimi-shell".to_string());
+        let mut command = std::process::Command::new(&shell);
+        command
+            .env("WAYLAND_DISPLAY", &self.socket_name)
+            .env("GDK_BACKEND", "wayland")
+            .env("QT_QPA_PLATFORM", "wayland")
+            .env("YIMI_COMPOSITOR", "smithay")
+            .env("XCURSOR_THEME", self.cursor_theme.theme_name())
+            .env("XCURSOR_SIZE", self.cursor_theme.size().to_string())
+            .env_remove("DISPLAY");
+        if let Ok(ipc) = std::env::var("YIMI_COMPOSITOR_SOCKET") {
+            command.env("YIMI_COMPOSITOR_SOCKET", ipc);
+        }
+        match command.spawn() {
+            Ok(mut child) => {
+                tracing::info!(pid = child.id(), "respawned yimi-shell");
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+            Err(err) => tracing::error!(?err, "failed to respawn yimi-shell"),
+        }
+    }
+
     pub fn managed(&self, window: &Window) -> Option<&ManagedWindow> {
         self.windows.iter().find(|entry| &entry.window == window)
     }
