@@ -32,8 +32,10 @@ impl XdgShellHandler for State {
         let cascade_index = self.next_cascade;
         self.next_cascade = self.next_cascade.wrapping_add(1);
 
+        // Keep new windows inside the area left by Panel/Dock. This is a
+        // hint; the first buffer is clamped again below.
         surface.with_pending_state(|state| {
-            state.bounds = Some(self.output_geometry().size);
+            state.bounds = Some(self.work_area().size);
         });
         self.pending_placements
             .push((window.clone(), cascade_index));

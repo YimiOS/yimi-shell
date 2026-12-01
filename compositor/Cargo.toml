@@ -13,3 +13,11 @@ rust-version = "1.85"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# Smithay 0.7.0's layer-shell pre-commit hook still validates a wl_surface
+# after its zwlr_layer_surface_v1 was destroyed. GTK4-layer-shell commits the
+# surface once more when hiding/destroying an overlay, which used to kill the
+# whole Shell connection. Vendor the crate with the upstream `is_alive()` check
+# backported (see vendor/smithay/README.yimi.md).
+[patch.crates-io]
+smithay = { path = "vendor/smithay" }

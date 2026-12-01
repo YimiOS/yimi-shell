@@ -1105,6 +1105,16 @@ impl CompositorHandler for State {
                 } else {
                     layout::stacking_position(area, bbox.size, &existing, CASCADE_STEP)
                 };
+                // A client may still map larger than the work area (e.g. a
+                // WebKit window restoring 1038px on a 976px area). Clamp the
+                // *position* so the title bar cannot slide under Panel or off
+                // the top edge; the client keeps its requested size.
+                let max_x = area.loc.x + (area.size.w - bbox.size.w).max(0);
+                let max_y = area.loc.y + (area.size.h - bbox.size.h).max(0);
+                let location = Point::from((
+                    location.x.clamp(area.loc.x, max_x),
+                    location.y.clamp(area.loc.y, max_y),
+                ));
                 self.space.map_element(window.clone(), location, false);
                 if let Some(entry) = self.managed_mut(&window) {
                     entry.location = location;
@@ -1112,6 +1122,7 @@ impl CompositorHandler for State {
                 tracing::info!(
                     ?location,
                     size = ?bbox.size,
+                    ?area,
                     cascade_index,
                     "placed new window"
                 );
@@ -1159,7 +1170,7 @@ impl SeatHandler for State {
 impl InputMethodHandler for State {
     fn new_popup(&mut self, surface: PopupSurface) {
         self.ime_popups.retain(|popup| popup != &surface);
-        tracing::debug!(surface = ?surface.wl_surface().id(), "input method popup mapped");
+        tracing::info!(surface = ?surface.wl_surface().id(), "input method popup mapped");
         self.ime_popups.push(surface);
         self.request_redraw();
     }
