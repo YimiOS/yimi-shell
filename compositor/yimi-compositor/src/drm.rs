@@ -68,7 +68,12 @@ pub struct DrmData {
 
 impl DrmData {
     pub fn render_frame_flags() -> FrameFlags {
-        FrameFlags::DEFAULT
+        // Compose everything into the primary plane for now. Direct scan-out
+        // can put windows/layer surfaces on overlay planes above a composited
+        // software cursor; keeping the order explicit makes the cursor stay on
+        // top. Hardware-plane optimization can return once cursor planes are
+        // handled separately.
+        FrameFlags::empty()
     }
 }
 

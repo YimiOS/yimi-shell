@@ -10,7 +10,7 @@ use std::time::Instant;
 use smithay::{
     backend::renderer::{
         element::{
-            memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
+            memory::MemoryRenderBufferRenderElement,
             solid::{SolidColorBuffer, SolidColorRenderElement},
             surface::WaylandSurfaceRenderElement,
             Kind,
@@ -37,6 +37,7 @@ smithay::backend::renderer::element::render_elements! {
 }
 
 use crate::{
+    cursor::CursorTheme,
     drm::DrmData,
     state::{BackendData, SnapPreview, State, WindowMode, WinitData},
 };
@@ -74,7 +75,7 @@ pub fn render(state: &mut State) -> Result<RenderOutcome, Box<dyn std::error::Er
         snap_preview,
         cursor_status,
         cursor_location,
-        default_cursor,
+        cursor_theme,
         ..
     } = state;
 
@@ -91,7 +92,7 @@ pub fn render(state: &mut State) -> Result<RenderOutcome, Box<dyn std::error::Er
             border_rect,
             cursor_status,
             *cursor_location,
-            default_cursor,
+            cursor_theme,
         ),
     }
 }
@@ -149,7 +150,7 @@ fn render_drm(
     border_rect: Option<Rectangle<i32, Logical>>,
     cursor_status: &CursorImageStatus,
     cursor_location: Point<f64, Logical>,
-    default_cursor: &MemoryRenderBuffer,
+    cursor_theme: &mut CursorTheme,
 ) -> Result<RenderOutcome, Box<dyn std::error::Error>> {
     if !drm.active {
         return Ok(RenderOutcome::Idle);
@@ -173,8 +174,10 @@ fn render_drm(
         border_rect,
         &border_buffers,
     )?;
-    let cursor = cursor_element(renderer, cursor_status, cursor_location, default_cursor)?;
-    let mut elements = assemble(space_elements, &solids);
+    let cursor = cursor_element(renderer, cursor_status, cursor_location, cursor_theme)?;
+    // `DrmCompositor` expects front-to-back order. The cursor is the front-most
+    // element; focus border and drop preview sit above windows, below cursor.
+    let mut elements = Vec::with_capacity(space_elements.len() + solids.len() + 1);
     match cursor {
         Some(CursorElement::Surface(element)) => {
             elements.push(YimiRenderElements::Cursor(element));
@@ -184,6 +187,7 @@ fn render_drm(
         }
         None => {}
     }
+    elements.extend(assemble(space_elements, &solids));
 
     let empty = {
         let result = drm_output
@@ -295,9 +299,11 @@ fn assemble<'a>(
     space_elements: Vec<YimiSpaceElement>,
     solids: &'a [SolidColorRenderElement],
 ) -> Vec<YimiRenderElements<'a, GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>> {
+    // Front-to-back: chrome (border/preview) is above windows; windows and
+    // layer surfaces keep the order returned by `space_render_elements`.
     let mut elements = Vec::with_capacity(space_elements.len() + solids.len());
-    elements.extend(space_elements.into_iter().map(YimiRenderElements::Space));
     elements.extend(solids.iter().map(YimiRenderElements::Custom));
+    elements.extend(space_elements.into_iter().map(YimiRenderElements::Space));
     elements
 }
 
@@ -317,15 +323,20 @@ fn cursor_element(
     renderer: &mut GlesRenderer,
     status: &CursorImageStatus,
     location: Point<f64, Logical>,
-    default_cursor: &MemoryRenderBuffer,
+    cursor_theme: &mut CursorTheme,
 ) -> Result<Option<CursorElement>, Box<dyn std::error::Error>> {
     match status {
         CursorImageStatus::Hidden => Ok(None),
-        CursorImageStatus::Named(_) => {
+        CursorImageStatus::Named(icon) => {
+            let frame = cursor_theme.cursor(*icon);
+            let origin = Point::<f64, Physical>::from((
+                location.x - f64::from(frame.hotspot.x),
+                location.y - f64::from(frame.hotspot.y),
+            ));
             let element = MemoryRenderBufferRenderElement::from_buffer(
                 renderer,
-                Point::<f64, Physical>::from((location.x, location.y)),
-                default_cursor,
+                origin,
+                &frame.buffer,
                 None,
                 None,
                 None,

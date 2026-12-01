@@ -2326,6 +2326,7 @@ dependencies = [
  "smithay",
  "tracing",
  "tracing-subscriber",
+ "xcursor",
  "yimi-compositor-ipc",
 ]
 

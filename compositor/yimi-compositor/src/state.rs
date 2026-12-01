@@ -17,9 +17,8 @@ use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
         renderer::{
-            damage::OutputDamageTracker, element::memory::MemoryRenderBuffer,
-            element::solid::SolidColorBuffer, gles::GlesRenderer, utils::on_commit_buffer_handler,
-            Color32F, ImportDma,
+            damage::OutputDamageTracker, element::solid::SolidColorBuffer, gles::GlesRenderer,
+            utils::on_commit_buffer_handler, Color32F, ImportDma,
         },
         winit::WinitGraphicsBackend,
     },
@@ -186,7 +185,7 @@ pub struct State {
     pub cursor_status: CursorImageStatus,
     /// Pointer position in output-logical coordinates.
     pub cursor_location: Point<f64, Logical>,
-    pub default_cursor: MemoryRenderBuffer,
+    pub cursor_theme: crate::cursor::CursorTheme,
     pub ipc: crate::ipc::IpcHandle,
     pub next_window_id: u64,
     pub windows: Vec<ManagedWindow>,
@@ -267,7 +266,7 @@ impl State {
             focused_layer: None,
             cursor_status: CursorImageStatus::default_named(),
             cursor_location: Point::from((0.0, 0.0)),
-            default_cursor: crate::cursor::default_cursor_buffer(),
+            cursor_theme: crate::cursor::CursorTheme::load(),
             ipc,
             next_window_id: 1,
             windows: Vec::new(),

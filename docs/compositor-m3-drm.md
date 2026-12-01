@@ -55,8 +55,10 @@ yimi-compositor/src/
 
 ### 已知缺口
 
-- cursor 已接入**软件光标**：客户端 cursor surface 直接渲染，命名光标回退为
-  内置箭头；硬件 cursor plane 仍是后续优化。
+- cursor 已接入**软件光标**：客户端 cursor surface 直接渲染；命名光标从
+  `XCURSOR_THEME` / GTK 设置加载 Xcursor 主题，找不到才用内置箭头。光标按
+  front-to-back 顺序放在最前，并用纯合成帧保证不被 overlay plane 盖住；
+  硬件 cursor plane 仍是后续优化。
 - 只支持单 GPU、单输出、初始枚举；热插拔、多输出、多 GPU 后置。
 - libinput 的 suspend/resume 还没有显式调用；目前靠 `drm.active` 忽略暂停期间的输入。
 - XWayland、输入法、SSD、DRM lease、syncobj 后置。
