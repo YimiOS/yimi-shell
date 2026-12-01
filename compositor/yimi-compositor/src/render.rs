@@ -24,7 +24,7 @@ use smithay::{
     },
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     output::Output,
-    utils::{Logical, Physical, Point, Rectangle},
+    utils::{Logical, Physical, Point, Rectangle, Size},
     wayland::compositor::with_states,
     wayland::input_method::PopupSurface,
 };
@@ -237,7 +237,22 @@ fn focused_border_rect(state: &State) -> Option<Rectangle<i32, Logical>> {
         return None;
     }
     let location = state.space.element_location(window)?;
-    Some(Rectangle::new(location, window.bbox().size))
+    // `bbox()` includes client-side decoration shadows. The focus ring must
+    // hug the actual window geometry, otherwise GTK's invisible CSD shadow
+    // leaves a visible gap between the ring and the app content.
+    let geometry = window.geometry();
+    let content = Rectangle::new(location + geometry.loc, geometry.size);
+    // Draw the 2px ring just outside the content instead of on top of it.
+    Some(Rectangle::new(
+        Point::from((
+            content.loc.x - BORDER_THICKNESS,
+            content.loc.y - BORDER_THICKNESS,
+        )),
+        Size::from((
+            content.size.w + 2 * BORDER_THICKNESS,
+            content.size.h + 2 * BORDER_THICKNESS,
+        )),
+    ))
 }
 
 fn border_buffers(rect: Rectangle<i32, Logical>) -> Vec<SolidColorBuffer> {

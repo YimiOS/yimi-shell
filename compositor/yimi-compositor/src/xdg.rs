@@ -38,7 +38,7 @@ impl XdgShellHandler for State {
             state.bounds = Some(self.work_area().size);
         });
         self.pending_placements
-            .push((window.clone(), cascade_index));
+            .push((window.clone(), cascade_index, false));
         let initial = layout::initial_position(self.output_geometry());
         self.register_window(&window, initial);
         self.space.map_element(window.clone(), initial, true);
@@ -231,7 +231,7 @@ impl XdgShellHandler for State {
         self.space.unmap_elem(&window);
         self.request_redraw();
         self.pending_placements
-            .retain(|(pending, _)| pending != &window);
+            .retain(|(pending, _, _)| pending != &window);
         if self.press.as_ref().and_then(|press| press.window.as_ref()) == Some(&window) {
             self.press = None;
         }

@@ -201,7 +201,8 @@ pub struct State {
     pub active_workspace: usize,
     pub next_cascade: usize,
     /// Windows waiting for their first non-empty buffer before being placed.
-    pub pending_placements: Vec<(Window, usize)>,
+    /// The bool is set after we asked an oversized window to resize once.
+    pub pending_placements: Vec<(Window, usize, bool)>,
     pub press: Option<PressState>,
     pub moving: Option<MoveState>,
     pub resizing: Option<ResizeState>,
@@ -1077,11 +1078,34 @@ impl CompositorHandler for State {
         if let Some(index) = self
             .pending_placements
             .iter()
-            .position(|(pending, _)| pending == &window)
+            .position(|(pending, _, _)| pending == &window)
         {
             let bbox = window.bbox();
             if bbox.size.w > 0 && bbox.size.h > 0 {
-                let (_, cascade_index) = self.pending_placements.remove(index);
+                let (_, cascade_index, fit_tried) = self.pending_placements.remove(index);
+                let area = self.work_area();
+                if !fit_tried && (bbox.size.w > area.size.w || bbox.size.h > area.size.h) {
+                    let fitted = Size::from((
+                        bbox.size.w.min(area.size.w).max(1),
+                        bbox.size.h.min(area.size.h).max(1),
+                    ));
+                    if let Some(toplevel) = window.toplevel() {
+                        toplevel.with_pending_state(|state| {
+                            state.size = Some(fitted);
+                        });
+                        toplevel.send_configure();
+                    }
+                    self.pending_placements
+                        .push((window.clone(), cascade_index, true));
+                    self.request_redraw();
+                    tracing::info!(
+                        old = ?bbox.size,
+                        ?fitted,
+                        ?area,
+                        "window is larger than work area; requesting a fitted size"
+                    );
+                    return;
+                }
                 let existing: Vec<Rectangle<i32, Logical>> = self
                     .space
                     .elements()
@@ -1091,7 +1115,6 @@ impl CompositorHandler for State {
                         Some(Rectangle::new(loc, other.bbox().size))
                     })
                     .collect();
-                let area = self.work_area();
                 let parent_rect = window
                     .toplevel()
                     .and_then(|toplevel| toplevel.parent())
