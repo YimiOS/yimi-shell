@@ -26,13 +26,14 @@ use smithay::{
     output::Output,
     utils::{Logical, Physical, Point, Rectangle},
     wayland::compositor::with_states,
+    wayland::input_method::PopupSurface,
 };
 
 smithay::backend::renderer::element::render_elements! {
     pub YimiRenderElements<'a, R, E> where R: ImportAll + ImportMem;
     Space=SpaceRenderElements<R, E>,
     Custom=&'a SolidColorRenderElement,
-    Cursor=WaylandSurfaceRenderElement<R>,
+    Surface=WaylandSurfaceRenderElement<R>,
     Arrow=MemoryRenderBufferRenderElement<R>,
 }
 
@@ -76,13 +77,20 @@ pub fn render(state: &mut State) -> Result<RenderOutcome, Box<dyn std::error::Er
         cursor_status,
         cursor_location,
         cursor_theme,
+        ime_popups,
         ..
     } = state;
 
     match backend_data {
-        BackendData::Winit(winit) => {
-            render_winit(winit, space, output, start_time, snap_preview, border_rect)
-        }
+        BackendData::Winit(winit) => render_winit(
+            winit,
+            space,
+            output,
+            start_time,
+            snap_preview,
+            border_rect,
+            ime_popups,
+        ),
         BackendData::Drm(drm) => render_drm(
             drm,
             space,
@@ -93,6 +101,7 @@ pub fn render(state: &mut State) -> Result<RenderOutcome, Box<dyn std::error::Er
             cursor_status,
             *cursor_location,
             cursor_theme,
+            ime_popups,
         ),
     }
 }
@@ -104,6 +113,7 @@ fn render_winit(
     start_time: &Instant,
     preview: &Option<SnapPreview>,
     border_rect: Option<Rectangle<i32, Logical>>,
+    ime_popups: &[PopupSurface],
 ) -> Result<RenderOutcome, Box<dyn std::error::Error>> {
     let age = winit.backend.buffer_age().unwrap_or(0);
     let border_buffers = border_rect.map(border_buffers).unwrap_or_default();
@@ -117,7 +127,12 @@ fn render_winit(
         border_rect,
         &border_buffers,
     )?;
-    let elements = assemble(space_elements, &solids);
+    let ime = ime_elements(renderer, ime_popups);
+    let mut elements: Vec<
+        YimiRenderElements<'_, GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>,
+    > = Vec::with_capacity(space_elements.len() + solids.len() + ime.len());
+    elements.extend(ime.into_iter().map(YimiRenderElements::Surface));
+    elements.extend(assemble(space_elements, &solids));
     let damage = {
         let result = winit.damage_tracker.render_output(
             renderer,
@@ -151,6 +166,7 @@ fn render_drm(
     cursor_status: &CursorImageStatus,
     cursor_location: Point<f64, Logical>,
     cursor_theme: &mut CursorTheme,
+    ime_popups: &[PopupSurface],
 ) -> Result<RenderOutcome, Box<dyn std::error::Error>> {
     if !drm.active {
         return Ok(RenderOutcome::Idle);
@@ -175,18 +191,20 @@ fn render_drm(
         &border_buffers,
     )?;
     let cursor = cursor_element(renderer, cursor_status, cursor_location, cursor_theme);
-    // `DrmCompositor` expects front-to-back order. The cursor is the front-most
-    // element; focus border and drop preview sit above windows, below cursor.
-    let mut elements = Vec::with_capacity(space_elements.len() + solids.len() + 1);
+    let ime = ime_elements(renderer, ime_popups);
+    // `DrmCompositor` expects front-to-back order. Cursor, IME popup, chrome,
+    // then windows/layer surfaces.
+    let mut elements = Vec::with_capacity(space_elements.len() + solids.len() + ime.len() + 1);
     match cursor {
         Some(CursorElement::Surface(element)) => {
-            elements.push(YimiRenderElements::Cursor(element));
+            elements.push(YimiRenderElements::Surface(element));
         }
         Some(CursorElement::Default(element)) => {
             elements.push(YimiRenderElements::Arrow(element));
         }
         None => {}
     }
+    elements.extend(ime.into_iter().map(YimiRenderElements::Surface));
     elements.extend(assemble(space_elements, &solids));
 
     let empty = {
@@ -304,6 +322,43 @@ fn assemble<'a>(
     let mut elements = Vec::with_capacity(space_elements.len() + solids.len());
     elements.extend(solids.iter().map(YimiRenderElements::Custom));
     elements.extend(space_elements.into_iter().map(YimiRenderElements::Space));
+    elements
+}
+
+/// Render the input method candidate/preedit popup above application windows.
+/// fcitx5 uses `zwp_input_popup_surface_v2`, positioned relative to the parent
+/// window returned by `InputMethodHandler::parent_geometry`.
+fn ime_elements(
+    renderer: &mut GlesRenderer,
+    popups: &[PopupSurface],
+) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
+    let mut elements = Vec::new();
+    for popup in popups {
+        if !popup.alive() {
+            continue;
+        }
+        let base = popup
+            .get_parent()
+            .map(|parent| parent.location.loc)
+            .unwrap_or_default();
+        let location = base + popup.location();
+        let surface = popup.wl_surface();
+        let element = with_states(surface, |states| {
+            WaylandSurfaceRenderElement::from_surface(
+                renderer,
+                surface,
+                states,
+                Point::<f64, Physical>::from((f64::from(location.x), f64::from(location.y))),
+                1.0,
+                Kind::Unspecified,
+            )
+        });
+        match element {
+            Ok(Some(element)) => elements.push(element),
+            Ok(None) => {}
+            Err(err) => tracing::warn!(?err, "failed to import input method popup; skipping"),
+        }
+    }
     elements
 }
 

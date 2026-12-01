@@ -53,7 +53,18 @@ yimi-compositor/src/
 - VT 切走：`DrmDevice::pause()` + 停止渲染；切回：`activate(false)` +
   `reset_buffers()` + 重绘。
 
-### 已知缺口
+#### 输入法
+
+- 已创建 `zwp_text_input_manager_v3`（GTK4/Qt 文本输入）、
+  `zwp_input_method_manager_v2`（fcitx5）和 `zwp_virtual_keyboard_manager_v1`
+  （测试/虚拟键盘）global；
+- `InputMethodHandler` 收集 fcitx5 的 `zwp_input_popup_surface_v2`，按父窗口
+  几何定位并渲染在应用窗口之上；
+- SDDM 会话启动 `fcitx5 -d`，并在合成器启动的子进程里去掉 `DISPLAY`，
+  让 fcitx 走 Wayland 前端而不是 X11。
+- 已用嵌套会话 + `wtype` 实测：fcitx5 连接 IM v2，输入 `nihao` 可上屏“你好”。
+
+## 已知缺口
 
 - cursor 已接入**软件光标**：客户端 cursor surface 直接渲染；命名光标按
   `YIMI_CURSOR_*` → `XCURSOR_*` → GTK → KDE → `default`/Adwaita 的顺序

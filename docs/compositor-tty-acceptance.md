@@ -94,6 +94,7 @@ compositor/run-drm.sh
 | 9 | VT 切换 | `Ctrl+Alt+F1` 回 niri，再 `Ctrl+Alt+F3` 回来：画面恢复、输入恢复 |
 | 10 | 退出 | `Super+Shift+E` 或本终端 `Ctrl+C`；日志 `compositor shutting down`；回到 TTY/SDDM |
 | 11 | 恢复 | Shell 崩溃后 1s 自动重启；也可 `Super+Shift+R` 手动重启 Shell；`Super+Shift+E` 退出合成器回 SDDM |
+| 12 | 输入法 | Terminal/编辑器中 `Ctrl+Space` 切拼音，输入 `nihao` 出现候选并可上屏中文 |
 
 会话日志在 `~/.local/state/yimi/compositor/session.log`（超过 2MB 轮转为 `.1`），
 合成器、Shell 和子进程的 stderr 都在里面。VT 切换时日志应出现：
@@ -118,6 +119,21 @@ sudo ./session/install-compositor-session.sh
 
 失败回退：`Ctrl+Alt+F2` 登录 TTY，`pkill yimi-compositor`，或重启后选择
 niri/Plasma；现有会话都没有被删除。
+
+## 4.6 输入法
+
+合成器已实现 `zwp_text_input_manager_v3`、`zwp_input_method_manager_v2` 和
+`zwp_virtual_keyboard_manager_v1`，SDDM 会话会启动 `fcitx5 -d`。
+
+验收：
+
+1. 打开 Terminal 或任意 GTK4 文本输入框。
+2. `Ctrl+Space` 切到拼音（`fcitx5-remote -n` 应返回 `pinyin`）。
+3. 输入 `nihao`，确认候选窗出现在光标附近，按空格上屏“你好”。
+
+候选窗由 fcitx5 的 Wayland 前端创建；如果是 input popup，会按
+`zwp_input_popup_surface_v2` 渲染在应用窗口之上。日志里应看到
+`input method popup mapped` 或 fcitx 的 `INIT IM V2`。
 
 ## 5. 光标
 

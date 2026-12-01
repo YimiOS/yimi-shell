@@ -41,6 +41,7 @@ use smithay::{
         buffer::BufferHandler,
         compositor::{with_states, CompositorClientState, CompositorHandler, CompositorState},
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
+        input_method::{InputMethodHandler, InputMethodManagerState, PopupSurface},
         output::{OutputHandler, OutputManagerState},
         seat::WaylandFocus,
         selection::{
@@ -60,7 +61,9 @@ use smithay::{
             },
         },
         shm::{ShmHandler, ShmState},
+        text_input::TextInputManagerState,
         viewporter::ViewporterState,
+        virtual_keyboard::VirtualKeyboardManagerState,
     },
 };
 
@@ -177,6 +180,11 @@ pub struct State {
     pub _viewporter_state: ViewporterState,
     pub _output_manager_state: OutputManagerState,
     pub _output_global: GlobalId,
+    pub _text_input_manager_state: TextInputManagerState,
+    pub _input_method_manager_state: InputMethodManagerState,
+    pub _virtual_keyboard_manager_state: VirtualKeyboardManagerState,
+    /// Input method candidate/预编辑 popup surfaces, rendered above windows.
+    pub ime_popups: Vec<PopupSurface>,
 
     pub focused: Option<Window>,
     pub focused_layer: Option<LayerSurface>,
@@ -231,6 +239,11 @@ impl State {
         let viewporter_state = ViewporterState::new::<Self>(&dh);
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
         let output_global = output.create_global::<Self>(&dh);
+        let text_input_manager_state = TextInputManagerState::new::<Self>(&dh);
+        let input_method_manager_state =
+            InputMethodManagerState::new::<Self, _>(&dh, |_client| true);
+        let virtual_keyboard_manager_state =
+            VirtualKeyboardManagerState::new::<Self, _>(&dh, |_client| true);
 
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&dh, "seat0");
@@ -262,6 +275,10 @@ impl State {
             _viewporter_state: viewporter_state,
             _output_manager_state: output_manager_state,
             _output_global: output_global,
+            _text_input_manager_state: text_input_manager_state,
+            _input_method_manager_state: input_method_manager_state,
+            _virtual_keyboard_manager_state: virtual_keyboard_manager_state,
+            ime_popups: Vec::new(),
             focused: None,
             focused_layer: None,
             cursor_status: CursorImageStatus::default_named(),
@@ -1139,6 +1156,39 @@ impl SeatHandler for State {
     }
 }
 
+impl InputMethodHandler for State {
+    fn new_popup(&mut self, surface: PopupSurface) {
+        self.ime_popups.retain(|popup| popup != &surface);
+        tracing::debug!(surface = ?surface.wl_surface().id(), "input method popup mapped");
+        self.ime_popups.push(surface);
+        self.request_redraw();
+    }
+
+    fn dismiss_popup(&mut self, surface: PopupSurface) {
+        self.ime_popups.retain(|popup| popup != &surface);
+        self.request_redraw();
+    }
+
+    fn popup_repositioned(&mut self, _surface: PopupSurface) {
+        self.request_redraw();
+    }
+
+    fn parent_geometry(&self, parent: &WlSurface) -> Rectangle<i32, Logical> {
+        if let Some(window) = self.window_for_surface(parent) {
+            if let Some(location) = self.space.element_location(&window) {
+                return Rectangle::new(location, window.bbox().size);
+            }
+        }
+        if let Some(layer) = self.layer_for_surface(parent) {
+            let map = layer_map_for_output(&self.output);
+            if let Some(geometry) = map.layer_geometry(&layer) {
+                return geometry;
+            }
+        }
+        Rectangle::new((0, 0).into(), (1, 1).into())
+    }
+}
+
 impl SelectionHandler for State {
     type SelectionUserData = ();
 }
@@ -1261,6 +1311,9 @@ impl XdgDecorationHandler for State {
 
 smithay::delegate_compositor!(State);
 smithay::delegate_data_device!(State);
+smithay::delegate_input_method_manager!(State);
+smithay::delegate_text_input_manager!(State);
+smithay::delegate_virtual_keyboard_manager!(State);
 smithay::delegate_dmabuf!(State);
 smithay::delegate_layer_shell!(State);
 smithay::delegate_output!(State);
