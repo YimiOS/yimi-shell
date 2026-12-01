@@ -39,7 +39,10 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Serial, Size},
     wayland::{
         buffer::BufferHandler,
-        compositor::{with_states, CompositorClientState, CompositorHandler, CompositorState},
+        compositor::{
+            self, get_parent, with_states, CompositorClientState, CompositorHandler,
+            CompositorState, SubsurfaceCachedState,
+        },
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         input_method::{InputMethodHandler, InputMethodManagerState, PopupSurface},
         output::{OutputHandler, OutputManagerState},
@@ -1208,17 +1211,40 @@ impl InputMethodHandler for State {
     }
 
     fn parent_geometry(&self, parent: &WlSurface) -> Rectangle<i32, Logical> {
-        if let Some(window) = self.window_for_surface(parent) {
-            if let Some(location) = self.space.element_location(&window) {
-                return Rectangle::new(location, window.bbox().size);
+        // Text-input-v3 may be enabled on a subsurface rather than directly on
+        // the xdg toplevel. Walk up the surface tree and accumulate subsurface
+        // offsets; otherwise the candidate popup is placed at (0, 0).
+        let mut surface = parent.clone();
+        let mut offset = Point::<i32, Logical>::from((0, 0));
+        loop {
+            if let Some(window) = self.window_for_surface(&surface) {
+                if let Some(location) = self.space.element_location(&window) {
+                    return Rectangle::new(location + offset, window.bbox().size);
+                }
             }
-        }
-        if let Some(layer) = self.layer_for_surface(parent) {
-            let map = layer_map_for_output(&self.output);
-            if let Some(geometry) = map.layer_geometry(&layer) {
-                return geometry;
+            if let Some(layer) = self.layer_for_surface(&surface) {
+                let map = layer_map_for_output(&self.output);
+                if let Some(geometry) = map.layer_geometry(&layer) {
+                    return Rectangle::new(geometry.loc + offset, geometry.size);
+                }
             }
+            let Some(next) = get_parent(&surface) else {
+                break;
+            };
+            let child_offset = with_states(&surface, |states| {
+                states
+                    .cached_state
+                    .get::<SubsurfaceCachedState>()
+                    .current()
+                    .location
+            });
+            offset += child_offset;
+            surface = next;
         }
+        tracing::warn!(
+            parent = ?parent.id(),
+            "input method popup parent is not attached to a window"
+        );
         Rectangle::new((0, 0).into(), (1, 1).into())
     }
 }

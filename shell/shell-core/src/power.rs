@@ -29,7 +29,20 @@ impl PowerAction {
             PowerAction::Logout => {
                 if std::env::var("YIMI_COMPOSITOR").as_deref() == Ok("smithay") {
                     match std::env::var("XDG_SESSION_ID") {
-                        Ok(session) => spawn_process("loginctl", &["terminate-session", &session]),
+                        Ok(session) => {
+                            // fcitx5's SIGTERM handler can block in its config
+                            // save path for logind's full stop timeout (~90s),
+                            // and the compositor may ignore logind's TERM while
+                            // it is blocked in DRM. Ask fcitx to exit, then
+                            // force it, start logind, and finally kill the
+                            // compositor if the session still has not ended.
+                            let script = "timeout 1 fcitx5-remote -e 2>/dev/null || true; \
+                                pkill -KILL -x fcitx5 2>/dev/null || true; \
+                                loginctl terminate-session \"$1\" & \
+                                sleep 2; \
+                                pkill -KILL -x yimi-compositor 2>/dev/null || true";
+                            spawn_process("sh", &["-c", script, "yimi-logout", &session])
+                        }
                         Err(_) => spawn_process("systemctl", &["--user", "exit"]),
                     }
                 } else {

@@ -237,10 +237,14 @@ fn focused_border_rect(state: &State) -> Option<Rectangle<i32, Logical>> {
         return None;
     }
     let location = state.space.element_location(window)?;
-    // `bbox()` includes client-side decoration shadows. The focus ring must
-    // hug the actual window geometry, otherwise GTK's invisible CSD shadow
-    // leaves a visible gap between the ring and the app content.
+    let bbox = window.bbox();
     let geometry = window.geometry();
+    // If the client never set xdg window geometry, `geometry()` falls back to
+    // `bbox()`, which includes the CSD shadow. Drawing a ring there is exactly
+    // the gap the user sees. Suppress the ring instead of drawing a wrong one.
+    if geometry == bbox {
+        return None;
+    }
     let content = Rectangle::new(location + geometry.loc, geometry.size);
     // Draw the 2px ring just outside the content instead of on top of it.
     Some(Rectangle::new(
