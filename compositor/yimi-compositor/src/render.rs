@@ -9,14 +9,15 @@ use std::time::Instant;
 
 use smithay::{
     backend::renderer::{
+        damage::OutputDamageTracker,
         element::{
             memory::MemoryRenderBufferRenderElement,
             solid::{SolidColorBuffer, SolidColorRenderElement},
             surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
             AsRenderElements, Kind,
         },
-        gles::GlesRenderer,
-        Color32F, ExportMem, ImportAll, ImportMem, TextureMapping,
+        gles::{GlesRenderer, GlesTexture},
+        Bind, Color32F, ExportMem, ImportAll, ImportMem, Offscreen, TextureMapping,
     },
     desktop::{layer_map_for_output, utils::send_frames_surface_tree, PopupManager, Space, Window},
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
@@ -594,6 +595,106 @@ fn cursor_element(
             }
         }
     }
+}
+
+/// Explicit, same-user IPC capture. Render the same scene into an offscreen
+/// target so DRM direct scanout/overlay planes are included without touching
+/// the presented buffers, switching the VT, or continuously reading pixels.
+pub fn capture(state: &mut State) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt, time::SystemTime};
+    let border_rect = focused_border_rect(state);
+    let headers = state.header_frames();
+    let State {
+        backend_data,
+        space,
+        output,
+        snap_preview,
+        cursor_status,
+        cursor_location,
+        cursor_theme,
+        ime_popups,
+        ..
+    } = state;
+    let renderer = match backend_data {
+        BackendData::Drm(drm) if drm.active => &mut drm.renderer,
+        BackendData::Winit(winit) => winit.backend.renderer(),
+        _ => return Err("capture requires an active graphics backend".into()),
+    };
+    let size = output.current_mode().ok_or("output has no mode")?.size;
+    let borders = border_rect.map(border_buffers).unwrap_or_default();
+    let (scene, solids) = frame_parts(
+        renderer,
+        space,
+        output,
+        snap_preview,
+        border_rect,
+        &borders,
+        &headers,
+    )?;
+    let mut elements = Vec::new();
+    match cursor_element(renderer, cursor_status, *cursor_location, cursor_theme) {
+        Some(CursorElement::Surface(element)) => {
+            elements.push(YimiRenderElements::Surface(element))
+        }
+        Some(CursorElement::Default(element)) => elements.push(YimiRenderElements::Arrow(element)),
+        None => {}
+    }
+    elements.extend(
+        ime_elements(renderer, ime_popups)
+            .into_iter()
+            .map(YimiRenderElements::Surface),
+    );
+    elements.extend(assemble(scene, &solids));
+    let mut texture: GlesTexture =
+        renderer.create_buffer(drm_fourcc::DrmFourcc::Argb8888, (size.w, size.h).into())?;
+    let mut framebuffer = renderer.bind(&mut texture)?;
+    // A texture target uses OpenGL's bottom-left origin, independently of the
+    // physical output's transform. Winit uses Flipped180 for its EGL surface,
+    // while DRM reports Normal; inheriting that difference inverted DRM PNGs.
+    // Render into a fixed GL-oriented target, then normalize the readback below.
+    let mut tracker = OutputDamageTracker::new(
+        size,
+        output.current_scale().fractional_scale(),
+        smithay::utils::Transform::Flipped180,
+    );
+    tracker.render_output(renderer, &mut framebuffer, 0, &elements, CLEAR_COLOR)?;
+    let mapping = renderer.copy_framebuffer(
+        &framebuffer,
+        Rectangle::from_size((size.w, size.h).into()),
+        drm_fourcc::DrmFourcc::Argb8888,
+    )?;
+    let bytes = renderer.map_texture(&mapping)?;
+    let stride = size.w as usize * 4;
+    let mut pixels = bytes.to_vec();
+    if mapping.flipped() {
+        for (dst, src) in pixels
+            .chunks_exact_mut(stride)
+            .zip(bytes.chunks_exact(stride).rev())
+        {
+            dst.copy_from_slice(src);
+        }
+    }
+    let image = cairo::ImageSurface::create_for_data(
+        pixels,
+        cairo::Format::ARgb32,
+        size.w,
+        size.h,
+        size.w * 4,
+    )?;
+    // No caller-supplied path: private, non-overwriting output in the session's
+    // runtime directory. A screenshot request cannot overwrite arbitrary files.
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is missing")?;
+    let stamp = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)?
+        .as_nanos();
+    let path = std::path::PathBuf::from(runtime).join(format!("yimi-screenshot-{stamp}.png"));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    image.write_to_png(&mut file)?;
+    Ok(path)
 }
 
 #[cfg(test)]

@@ -484,6 +484,25 @@ impl State {
                 self.running = false;
                 Ok(Value::Null)
             }
+            "inspect_windows" => Ok(serde_json::json!({
+                "pointer": [self.cursor_location.x, self.cursor_location.y],
+                "pointer_grabbed": self.seat.get_pointer().is_some_and(|p| p.is_grabbed()),
+                "exclusive_layer": self.exclusive_keyboard_layer().is_some(),
+                "windows": self.windows.iter().map(|entry| {
+                    let geometry = entry.window.geometry();
+                    serde_json::json!({
+                        "id": entry.id, "app_id": entry.app_id, "title": entry.title,
+                        "mode": format!("{:?}", entry.mode), "minimized": entry.minimized,
+                        "server_titlebar": self.decorated(&entry.window),
+                        "decoration_mode": entry.window.toplevel().map(|top| format!("{:?}", top.current_state().decoration_mode)),
+                        "location": [entry.location.x, entry.location.y],
+                        "geometry": [geometry.loc.x, geometry.loc.y, geometry.size.w, geometry.size.h],
+                    })
+                }).collect::<Vec<_>>()
+            })),
+            "screenshot" => crate::render::capture(self)
+                .map(|path| serde_json::json!({"path": path}))
+                .map_err(|err| err.to_string()),
             METHOD_VERSION => Ok(serde_json::to_value(VersionInfo {
                 version: VERSION,
                 name: "yimi-compositor".to_string(),

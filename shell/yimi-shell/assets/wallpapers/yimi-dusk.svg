@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+  <defs>
+    <linearGradient id="sky" x2="0.8" y2="1">
+      <stop stop-color="#101925"/><stop offset="1" stop-color="#253d48"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#8ab9b4" stop-opacity=".15"/>
+      <stop offset="1" stop-color="#8ab9b4" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hill" x2="1" y2="1">
+      <stop stop-color="#37595d"/><stop offset="1" stop-color="#1b333e"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h1920v1080H0z"/>
+  <ellipse cx="1430" cy="350" rx="540" ry="480" fill="url(#glow)"/>
+  <circle cx="1430" cy="320" r="49" fill="#d5d6bd" opacity=".82"/>
+  <path d="M0 780C350 800 600 460 1010 650S1610 810 1920 580V1080H0Z" fill="url(#hill)"/>
+  <path d="M0 920C430 650 790 1020 1210 810S1680 730 1920 840V1080H0Z" fill="#162b36"/>
+  <path d="M0 1030C590 850 1070 1170 1920 950V1080H0Z" fill="#12232e"/>
+</svg>

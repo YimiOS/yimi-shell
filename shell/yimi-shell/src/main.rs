@@ -25,6 +25,7 @@ mod overlay;
 mod panel;
 mod status_bus;
 mod tray_menu;
+mod wallpaper;
 
 use crate::overlay::Overlays;
 use crate::status_bus::StatusBus;
@@ -33,6 +34,9 @@ use crate::tray_menu::TrayMenu;
 const APP_ID: &str = "dev.yimi.Shell";
 
 fn main() -> glib::ExitCode {
+    if std::env::args().any(|arg| arg == "--wallpaper-only") {
+        return wallpaper::run_only();
+    }
     let started = Instant::now();
 
     // 默认（唯一）模式：第二次启动只会激活已有实例，
@@ -54,6 +58,7 @@ fn main() -> glib::ExitCode {
         }
 
         install_css();
+        wallpaper::build(app).present();
 
         let client: Arc<dyn CompositorClient> = compositor_from_env();
         let bus = StatusBus::new();

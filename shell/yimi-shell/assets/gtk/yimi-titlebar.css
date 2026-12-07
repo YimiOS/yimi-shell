@@ -1,0 +1,85 @@
+/* Shared GTK client decoration style. Keep each application's toolbar/actions;
+ * only compact the header and style its real, already-connected window buttons.
+ * Hit targets stay 22px while the visible circles are 12px, matching Yimi SSD.
+ */
+headerbar {
+  min-height: 28px;
+  padding: 0 6px;
+  background-color: #252525;
+  background-image: none;
+  color: #e0e0e0;
+  box-shadow: inset 0 -1px rgba(255, 255, 255, 0.07);
+}
+headerbar:backdrop {
+  background-color: #1f1f1f;
+  color: #8c8c8c;
+}
+headerbar windowhandle > box {
+  min-height: 28px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+headerbar .title {
+  font-size: 12px;
+  font-weight: 500;
+}
+headerbar button,
+headerbar button:not(.titlebutton),
+headerbar menubutton > button {
+  min-height: 22px;
+  padding-top: 0;
+  padding-bottom: 0;
+  margin-top: 0;
+  margin-bottom: 0;
+}
+headerbar windowcontrols {
+  margin: 0;
+  padding: 0;
+  border-spacing: 0;
+}
+headerbar windowcontrols > button,
+headerbar button.titlebutton {
+  min-width: 22px;
+  min-height: 22px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background-color: transparent;
+  background-image: none;
+  box-shadow: none;
+}
+headerbar windowcontrols > button > image,
+headerbar button.titlebutton > image {
+  min-width: 12px;
+  min-height: 12px;
+  -gtk-icon-size: 12px;
+  -gtk-icon-source: none;
+  border-radius: 100%;
+  color: transparent;
+  background-color: transparent;
+  background-size: 22px 22px;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+headerbar button.minimize > image { background-image: url("titlebar-minimize.svg"); }
+headerbar button.maximize > image { background-image: url("titlebar-maximize.svg"); }
+headerbar button.close > image { background-image: url("titlebar-close.svg"); }
+headerbar button.minimize:hover > image {
+  -gtk-icon-source: -gtk-icontheme("window-minimize-symbolic");
+  color: rgba(0, 0, 0, 0.65);
+}
+headerbar button.maximize:hover > image {
+  -gtk-icon-source: -gtk-icontheme("window-maximize-symbolic");
+  color: rgba(0, 0, 0, 0.65);
+}
+headerbar button.close:hover > image {
+  -gtk-icon-source: -gtk-icontheme("window-close-symbolic");
+  color: rgba(0, 0, 0, 0.65);
+}
+headerbar:backdrop button.minimize > image,
+headerbar:backdrop button.maximize > image,
+headerbar:backdrop button.close > image,
+headerbar windowcontrols > button:disabled > image {
+  background-image: url("titlebar-inactive.svg");
+}

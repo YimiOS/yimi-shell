@@ -95,3 +95,11 @@ printf '已安装并校验：%s\n' "${names[*]}"
 printf '已安装 GTK portal 配置：%s\n' "$portal"
 printf '旧版本备份：%s\n' "$backup"
 printf '当前桌面进程继续运行；新版本在相关进程下次启动时生效。\n'
+
+# GTK applications keep their own integrated toolbars, so compositor SSD alone
+# cannot style them. Install the matching CSD theme for the invoking desktop user.
+if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != root ]]; then
+    if ! runuser -u "$SUDO_USER" -- python3 "$ROOT/scripts/install-titlebar-theme.py"; then
+        echo "用户标题栏主题安装失败，可稍后以桌面用户运行 scripts/install-titlebar-theme.py" >&2
+    fi
+fi

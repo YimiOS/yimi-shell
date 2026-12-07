@@ -95,6 +95,10 @@ loop.run()
                       ("XDG_STATE_HOME", "state")]:
         (run / name).mkdir()
         env[key] = str(run / name)
+    # Install the same CSD theme as the product, using only this test's private
+    # XDG configuration; GTK control-action regression now covers its real CSS.
+    subprocess.run([sys.executable, str(ROOT / "scripts/install-titlebar-theme.py")],
+                   env=env, check=True, stdout=subprocess.DEVNULL)
     if os.environ.get("YIMI_SMOKE_PORTALS") == "1":
         portal_config = run / "config/xdg-desktop-portal"
         portal_config.mkdir()
@@ -236,6 +240,9 @@ else:
         shell_bin = str(ROOT / "shell/target/release/yimi-shell")
         shell = launch([shell_bin], "shell", client_env)
         wait_for(lambda: "startup complete" in log("shell"), "Panel and Dock mapped")
+        wait_for(lambda: 'namespace="yimi-shell-wallpaper"' in log("compositor")
+                 or '"yimi-shell-wallpaper"' in log("compositor"),
+                 "built-in wallpaper background mapped")
         subprocess.run([shell_bin], env=client_env, check=True, timeout=10,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         assert shell.poll() is None
@@ -460,6 +467,18 @@ app.run([])
             rpc("focus_window", id=qt["id"])
             wait_for(lambda: (run / "titlebar-capture.png").exists(),
                      "GPU screenshot of actual title bar scene")
+            # Exercise the same explicit IPC capture available in real DRM
+            # sessions; unlike the old nested-only request file, no relaunch
+            # with a capture environment variable is needed.
+            details = rpc("inspect_windows")
+            assert any(w["id"] == qt["id"] and w["server_titlebar"]
+                       for w in details["windows"])
+            capture = Path(rpc("screenshot")["path"])
+            assert capture.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+            assert capture.stat().st_mode & 0o777 == 0o600
+            shutil.copyfile(capture, run / "desktop-ipc-capture.png")
+            capture.unlink()
+            print("PASS explicit scene screenshot and window decoration diagnostics", flush=True)
             rpc("close_window", id=qt["id"])
             wait_for(lambda: len(rpc("list_windows")) == 1, "Qt application closed")
 
