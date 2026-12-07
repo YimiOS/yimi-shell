@@ -17,6 +17,7 @@ pub const METHOD_FOCUS_WINDOW: &str = "focus_window";
 pub const METHOD_CLOSE_WINDOW: &str = "close_window";
 pub const METHOD_FOCUS_WORKSPACE: &str = "focus_workspace";
 pub const METHOD_SUBSCRIBE: &str = "subscribe";
+pub const METHOD_QUIT: &str = "quit";
 
 pub const EVENT_WINDOWS_CHANGED: &str = "windows_changed";
 pub const EVENT_WORKSPACES_CHANGED: &str = "workspaces_changed";

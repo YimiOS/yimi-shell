@@ -90,6 +90,13 @@ impl SmithayClient {
         let value = self.call(method, Value::Null)?;
         serde_json::from_value(value).map_err(Error::from)
     }
+
+    /// End only the session owning this IPC socket; do not terminate logind or
+    /// unrelated input-method/compositor processes by name.
+    pub fn quit(&self) -> Result<()> {
+        self.call(yimi_compositor_ipc::METHOD_QUIT, Value::Null)?;
+        Ok(())
+    }
 }
 
 impl CompositorClient for SmithayClient {

@@ -1,0 +1,65 @@
+#!/bin/sh
+# Yimi compositor session wrapper: SDDM -> yimi-compositor --drm -> yimi-shell.
+#
+# 安装位置：/usr/local/bin/yimi-compositor-session
+# 依赖：
+#   /usr/local/bin/yimi-compositor
+#   /usr/local/bin/yimi-shell
+# 不修改 SDDM 默认会话；只在会话菜单里新增 "Yimi Compositor"。
+set -e
+
+export XDG_CURRENT_DESKTOP=Yimi
+export XDG_SESSION_TYPE=wayland
+export XDG_SESSION_DESKTOP=Yimi
+
+# GTK3/4 走 Wayland text-input-v3；Qt5/SDL 仍走 fcitx5 前端。
+# 不要继承 GTK_IM_MODULE=fcitx：GTK4 的 fcitx 模块会把候选窗交给
+# classicui 的 DBus 路径，而该路径在 fcitx5 里报告 ui:(not available)，
+# 结果能上屏但看不到候选窗。wayland 让 fcitx 使用 wayland_v2 + input popup。
+export GTK_IM_MODULE=wayland
+export QT_IM_MODULE=fcitx
+export XMODIFIERS=@im=fcitx
+export SDL_IM_MODULE=fcitx
+
+COMPOSITOR=/usr/local/bin/yimi-compositor
+SHELL_BIN=/usr/local/bin/yimi-shell
+IPC="${XDG_RUNTIME_DIR:-/tmp}/yimi-compositor.sock"
+
+if [ ! -x "$COMPOSITOR" ] || [ ! -x "$SHELL_BIN" ]; then
+    echo "yimi-compositor-session: missing $COMPOSITOR or $SHELL_BIN" >&2
+    exit 1
+fi
+
+# 会话日志：合成器/Shell/子进程的 stderr 都进同一个文件，便于黑屏后排查。
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/yimi/compositor"
+LOG="$STATE/session.log"
+mkdir -p "$STATE" 2>/dev/null || true
+if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 2097152 ]; then
+    mv -f "$LOG" "$LOG.1" 2>/dev/null || true
+fi
+exec >>"$LOG" 2>&1
+printf '\n=== %s Yimi Compositor session start ===\n' "$(date '+%F %T')"
+export RUST_BACKTRACE=1
+export RUST_LOG="${RUST_LOG:-info}"
+export YIMI_COMPOSITOR_SOCKET="$IPC"
+export YIMI_SHELL_BIN="$SHELL_BIN"
+# Keep font/GTK portal services on this private session bus. The compositor
+# publishes its actual Wayland socket before launching any session clients.
+export YIMI_UPDATE_ACTIVATION_ENV=1
+
+# 启动用户级更新检查；单元不存在或没有 systemd 用户会话时静默跳过。
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user start yimi-update-check.timer >/dev/null 2>&1 || true
+fi
+
+# 输入法/通知是可选的；spawn 失败只会记 warning，不阻塞会话。
+# Shell 放在 while 循环里：进程崩溃后 1s 重启；compositor 退出后循环也退出。
+SHELL_LOOP="COMPOSITOR_PID=\$PPID; while kill -0 \$COMPOSITOR_PID 2>/dev/null && [ -S '$IPC' ]; do env YIMI_COMPOSITOR=smithay YIMI_COMPOSITOR_SOCKET='$IPC' XDG_CURRENT_DESKTOP=Yimi XDG_SESSION_TYPE=wayland '$SHELL_BIN'; echo \"[yimi-session] yimi-shell exited, restarting in 1s\"; sleep 1; done"
+
+status=0
+dbus-run-session -- "$COMPOSITOR" --drm --ipc-socket "$IPC" \
+    --command "exec fcitx5" \
+    --command "exec mako" \
+    --command "$SHELL_LOOP" || status=$?
+printf '[yimi-session] %s session bus and compositor exited status=%s\n' "$(date '+%F %T.%3N')" "$status"
+exit "$status"

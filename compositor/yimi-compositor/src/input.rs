@@ -238,10 +238,12 @@ impl State {
     /// the DRM session usable.
     fn on_pointer_motion<B: InputBackend>(&mut self, event: B::PointerMotionEvent) {
         let time = event.time_msec();
-        let current = match self.seat.get_pointer() {
-            Some(pointer) => pointer.current_location(),
-            None => return,
-        };
+        if self.seat.get_pointer().is_none() {
+            return;
+        }
+        // Tiny drag deltas still move the visible cursor. Accumulate from that
+        // position, not the last motion sent to the client/implicit grab.
+        let current = self.cursor_location;
         let location = clamp_pointer(
             Point::from((current.x + event.delta_x(), current.y + event.delta_y())),
             self.output_geometry(),
@@ -274,7 +276,7 @@ impl State {
         self.request_redraw();
     }
 
-    fn pointer_motion(&mut self, location: Point<f64, Logical>, time: u32) {
+    pub(crate) fn pointer_motion(&mut self, location: Point<f64, Logical>, time: u32) {
         self.cursor_location = location;
         let serial = next_serial();
         let pointer = match self.seat.get_pointer() {
@@ -334,7 +336,35 @@ impl State {
             return;
         }
 
-        if let Some(moving) = self.moving.clone() {
+        if let Some(mut moving) = self.moving.clone() {
+            let delta = location - moving.start_pointer;
+            if delta.x.abs() < 4. && delta.y.abs() < 4. {
+                pointer.frame(self);
+                return;
+            }
+            self.last_title_click = None;
+            if self.decorated(&moving.window)
+                && self
+                    .managed(&moving.window)
+                    .is_some_and(|entry| entry.mode == crate::state::WindowMode::Maximized)
+            {
+                let entry = self.managed(&moving.window).cloned().unwrap();
+                let width = moving.window.geometry().size.w.max(1);
+                let fraction = ((moving.start_pointer.x - moving.initial_location.x as f64)
+                    / width as f64)
+                    .clamp(0., 1.);
+                let title_y = moving.start_pointer.y
+                    - (moving.initial_location.y - crate::decoration::HEIGHT) as f64;
+                let size = entry.restore_size.unwrap_or(moving.window.geometry().size);
+                self.set_maximized(&moving.window, false);
+                moving.initial_location = (
+                    (location.x - fraction * size.w as f64).round() as i32,
+                    (location.y + crate::decoration::HEIGHT as f64 - title_y).round() as i32,
+                )
+                    .into();
+                moving.start_pointer = location;
+                self.moving = Some(moving.clone());
+            }
             let new_location = crate::layout::drag_position(
                 moving.initial_location,
                 moving.start_pointer,
@@ -360,7 +390,12 @@ impl State {
             return;
         }
 
-        let under = self.surface_under(location);
+        let over_decoration = self.update_decoration_hover(location);
+        let under = if over_decoration {
+            None
+        } else {
+            self.surface_under(location)
+        };
         pointer.motion(
             self,
             under,
@@ -374,15 +409,59 @@ impl State {
     }
 
     fn on_pointer_button<B: InputBackend>(&mut self, event: B::PointerButtonEvent) {
+        self.pointer_button(event.button_code(), event.state(), event.time_msec());
+    }
+
+    pub(crate) fn pointer_button(
+        &mut self,
+        button: u32,
+        button_state: smithay::backend::input::ButtonState,
+        time: u32,
+    ) {
         let pointer = match self.seat.get_pointer() {
             Some(pointer) => pointer.clone(),
             None => return,
         };
         let serial = next_serial();
-        let time = event.time_msec();
-        let button = event.button_code();
-        let button_state = event.state();
-        let location = pointer.current_location();
+        // The rendered cursor is authoritative, including sub-threshold drag
+        // motion that has not been forwarded to Smithay's pointer focus yet.
+        let location = self.cursor_location;
+        let chrome_button_was_pressed = self.decoration_press.is_some();
+
+        if button == BTN_LEFT
+            && self.decoration_button(
+                location,
+                button_state == smithay::backend::input::ButtonState::Pressed,
+                time,
+            )
+        {
+            pointer.motion(
+                self,
+                None,
+                &MotionEvent {
+                    location,
+                    serial,
+                    time,
+                },
+            );
+            // Chrome clicks never reach a client, but Smithay still needs
+            // balanced button bookkeeping. Focus=None creates an empty-focus
+            // implicit grab, keeping a held button owned by the compositor
+            // even if the pointer leaves the header before release.
+            if chrome_button_was_pressed || self.decoration_press.is_some() {
+                pointer.button(
+                    self,
+                    &ButtonEvent {
+                        button,
+                        state: button_state,
+                        serial,
+                        time,
+                    },
+                );
+            }
+            pointer.frame(self);
+            return;
+        }
 
         if button_state == smithay::backend::input::ButtonState::Pressed {
             // Make sure the client sees an enter before the press, even when
@@ -487,16 +566,25 @@ impl State {
             if was_moving {
                 if let Some(moving) = self.moving.take() {
                     skip_forward |= moving.compositor_owned;
-                    if let Some(region) =
-                        crate::layout::snap_region(location, self.output_geometry())
-                    {
-                        self.snap_window(&moving.window, region);
+                    let delta = location - moving.start_pointer;
+                    if delta.x.abs() >= 4. || delta.y.abs() >= 4. {
+                        if let Some(region) =
+                            crate::layout::snap_region(location, self.output_geometry())
+                        {
+                            self.snap_window(&moving.window, region);
+                        }
                     }
                 }
             }
             if was_resizing {
                 if let Some(resizing) = self.resizing.take() {
                     skip_forward |= resizing.compositor_owned;
+                    if let Some(toplevel) = resizing.window.toplevel() {
+                        toplevel.with_pending_state(|state| {
+                            state.states.unset(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Resizing);
+                        });
+                        toplevel.send_configure();
+                    }
                 }
             }
             if was_moving || was_resizing {

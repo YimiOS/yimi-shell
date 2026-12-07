@@ -29,6 +29,13 @@ pub struct IpcHandle {
 }
 
 impl IpcHandle {
+    #[cfg(test)]
+    pub fn for_test() -> Self {
+        Self {
+            subscribers: Arc::new(Mutex::new(Vec::new())),
+            path: PathBuf::new(),
+        }
+    }
     pub fn broadcast(&self, event: &str, data: Value) {
         let line = match serde_json::to_string(&EventMessage {
             event: event.to_string(),
@@ -137,6 +144,14 @@ fn handle_client(
         }
 
         let (reply, receiver) = mpsc::channel::<String>();
+        // Acknowledge before dispatch: the event loop may terminate the process
+        // immediately after accepting quit, before this worker can write back.
+        if request.method == yimi_compositor_ipc::METHOD_QUIT {
+            if write_line(&mut stream, &Response::ok(request.id, Value::Null)).is_ok() {
+                let _ = loop_sender.send(IpcRequest { request, reply });
+            }
+            return;
+        }
         if loop_sender.send(IpcRequest { request, reply }).is_err() {
             return;
         }

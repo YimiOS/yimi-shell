@@ -22,8 +22,14 @@ smithay = { version = "0.7.0", default-features = false, features = [
 ] }
 drm-fourcc = "2.2"
 xcursor = "0.3"
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "process"] }
 yimi-compositor-ipc = { path = "../yimi-compositor-ipc" }
 serde_json = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+cairo-rs = { version = "0.18", features = ["png"] }
+pango = "0.18"
+
+[dev-dependencies]
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }

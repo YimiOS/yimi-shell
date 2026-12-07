@@ -24,6 +24,11 @@ docs/             shell/compositor 设计记录
 scripts/          bench-shell、yimi-shell-supervisor
 ```
 
+## AppImage 安装约定
+
+- 2026-12-05 确定：AppImage 安装时默认关闭 Yimi 应用沙箱，安装后的应用默认直接运行。
+- 此项为产品约定；安装器及共享库的实现需按此约定对齐，不代表现有代码已完成调整。
+
 ## 构建
 
 ```bash
@@ -36,6 +41,9 @@ cargo test --workspace
 
 ## 状态
 
+- Shell 与合成器开发路线见 [development-roadmap.md](docs/development-roadmap.md)。
+- 统一窗口标题栏首版：28px、右侧三圆点、居中标题，按应用装饰协商启用，见 [实现与验收](docs/p1-compact-titlebar-2026-12-07.md)。
+- 2026-12-05 的构建、桌面实测与已知问题见 [P0 开发基线](docs/p0-baseline-2026-12-05.md)。
 - 当前桌面：`niri + yimi-shell`；Noctalia/Umbriel 已删除。
 - DRM/TTY 验收步骤见 `docs/compositor-tty-acceptance.md`，启动入口为 `compositor/run-drm.sh`。
 - 本仓库恢复开发；合成器只参考 Umbriel stacking；接回会话前仍以 `Yimi-Desktop/session/` 的实际配置为准。

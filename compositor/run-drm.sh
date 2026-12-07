@@ -65,8 +65,8 @@ Yimi DRM acceptance session
   4. Ctrl+Alt+F1 回 niri，再 Ctrl+Alt+F3 回来，画面恢复
   5. 本终端 Ctrl+C 退出；日志出现 compositor shutting down
 
-注意：当前合成器还没有绘制光标，鼠标指针不可见；这是已知缺口。
-可以用键盘启动应用，或在验收前安装 wev 观察 wl_pointer 事件。
+注意：当前已接入软件光标；请检查光标主题、热点与层级是否正确。
+中文输入与候选窗需单独启动 fcitx5 后验收；本脚本不会启动输入法服务。
 INFO
 
 trap 'kill "${PID:-}" 2>/dev/null || true' EXIT INT TERM

@@ -111,7 +111,8 @@ DRM session activated
 不想每次切 TTY 时，可以把会话装进 SDDM：
 
 ```bash
-sudo ./session/install-compositor-session.sh
+# 在本仓库根目录运行；session 脚本位于相邻的 Yimi-Desktop 仓库。
+sudo ../Yimi-Desktop/session/install-compositor-session.sh
 ```
 
 脚本只新增 `/usr/share/wayland-sessions/yimi-compositor.desktop`，**不改 SDDM
@@ -191,5 +192,5 @@ pkill -f 'Terminal.mapp/bin/terminal'
 4. VT 切走/切回后画面与输入恢复，无 swapchain 错误。
 5. 退出后 TTY 恢复，niri 会话仍可正常登录。
 
-通过后再单独提交 `session/yimi-compositor.desktop`，并保留 niri 回退；
+2026-12-05 已确认可选 session 由相邻 `Yimi-Desktop/session/` 提供并安装到本机；仍须完成以上验收，并保留 niri 回退；
 **不要在同一次变更里改 SDDM 默认 session**。

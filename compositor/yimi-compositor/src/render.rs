@@ -12,26 +12,23 @@ use smithay::{
         element::{
             memory::MemoryRenderBufferRenderElement,
             solid::{SolidColorBuffer, SolidColorRenderElement},
-            surface::WaylandSurfaceRenderElement,
-            Kind,
+            surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
+            AsRenderElements, Kind,
         },
         gles::GlesRenderer,
-        Color32F, ImportAll, ImportMem,
+        Color32F, ExportMem, ImportAll, ImportMem, TextureMapping,
     },
-    desktop::{
-        space::{space_render_elements, SpaceRenderElements},
-        Space, Window,
-    },
+    desktop::{layer_map_for_output, utils::send_frames_surface_tree, PopupManager, Space, Window},
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     output::Output,
-    utils::{Logical, Physical, Point, Rectangle, Size},
-    wayland::compositor::with_states,
+    utils::{Logical, Physical, Point, Rectangle, Scale, Size},
     wayland::input_method::PopupSurface,
+    wayland::{compositor::with_states, seat::WaylandFocus, shell::wlr_layer::Layer},
 };
 
 smithay::backend::renderer::element::render_elements! {
-    pub YimiRenderElements<'a, R, E> where R: ImportAll + ImportMem;
-    Space=SpaceRenderElements<R, E>,
+    pub YimiRenderElements<'a, R> where R: ImportAll + ImportMem;
+    Space=SceneElements<R>,
     Custom=&'a SolidColorRenderElement,
     Surface=WaylandSurfaceRenderElement<R>,
     Arrow=MemoryRenderBufferRenderElement<R>,
@@ -43,8 +40,12 @@ use crate::{
     state::{BackendData, SnapPreview, State, WindowMode, WinitData},
 };
 
-type YimiSpaceElement =
-    SpaceRenderElements<GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>;
+smithay::backend::renderer::element::render_elements! {
+    pub SceneElements<R> where R: ImportAll + ImportMem;
+    Surface=WaylandSurfaceRenderElement<R>,
+    Header=MemoryRenderBufferRenderElement<R>,
+}
+type YimiSpaceElement = SceneElements<GlesRenderer>;
 
 const CLEAR_COLOR: Color32F = Color32F::new(0.08, 0.09, 0.11, 1.0);
 const BORDER_COLOR: Color32F = Color32F::new(0.0, 0.32, 0.85, 0.75);
@@ -65,6 +66,7 @@ pub enum RenderOutcome {
 /// Draw one frame if anything changed.
 pub fn render(state: &mut State) -> Result<RenderOutcome, Box<dyn std::error::Error>> {
     let border_rect = focused_border_rect(state);
+    let headers = state.header_frames();
 
     // Split the state so the backend data can be borrowed mutably while the
     // space/output/preview are borrowed immutably.
@@ -82,6 +84,8 @@ pub fn render(state: &mut State) -> Result<RenderOutcome, Box<dyn std::error::Er
     } = state;
 
     match backend_data {
+        #[cfg(test)]
+        BackendData::HeadlessTest => Ok(RenderOutcome::Idle),
         BackendData::Winit(winit) => render_winit(
             winit,
             space,
@@ -90,6 +94,7 @@ pub fn render(state: &mut State) -> Result<RenderOutcome, Box<dyn std::error::Er
             snap_preview,
             border_rect,
             ime_popups,
+            &headers,
         ),
         BackendData::Drm(drm) => render_drm(
             drm,
@@ -102,10 +107,12 @@ pub fn render(state: &mut State) -> Result<RenderOutcome, Box<dyn std::error::Er
             *cursor_location,
             cursor_theme,
             ime_popups,
+            &headers,
         ),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_winit(
     winit: &mut WinitData,
     space: &Space<Window>,
@@ -114,6 +121,7 @@ fn render_winit(
     preview: &Option<SnapPreview>,
     border_rect: Option<Rectangle<i32, Logical>>,
     ime_popups: &[PopupSurface],
+    headers: &[crate::decoration::HeaderFrame],
 ) -> Result<RenderOutcome, Box<dyn std::error::Error>> {
     let age = winit.backend.buffer_age().unwrap_or(0);
     let border_buffers = border_rect.map(border_buffers).unwrap_or_default();
@@ -126,11 +134,11 @@ fn render_winit(
         preview,
         border_rect,
         &border_buffers,
+        headers,
     )?;
     let ime = ime_elements(renderer, ime_popups);
-    let mut elements: Vec<
-        YimiRenderElements<'_, GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>,
-    > = Vec::with_capacity(space_elements.len() + solids.len() + ime.len());
+    let mut elements: Vec<YimiRenderElements<'_, GlesRenderer>> =
+        Vec::with_capacity(space_elements.len() + solids.len() + ime.len());
     elements.extend(ime.into_iter().map(YimiRenderElements::Surface));
     elements.extend(assemble(space_elements, &solids));
     let damage = {
@@ -143,14 +151,54 @@ fn render_winit(
         )?;
         result.damage.cloned()
     };
+    // Opt-in nested validation capture. No readback runs unless an explicitly
+    // configured request file exists; it never captures the host desktop.
+    if let Some(path) = std::env::var_os("YIMI_CAPTURE_FRAME") {
+        let path = std::path::PathBuf::from(path);
+        if path.is_file() {
+            let capture = (|| -> Result<(), Box<dyn std::error::Error>> {
+                let size = output.current_mode().ok_or("output has no mode")?.size;
+                let mapping = renderer.copy_framebuffer(
+                    &framebuffer,
+                    Rectangle::from_size((size.w, size.h).into()),
+                    drm_fourcc::DrmFourcc::Argb8888,
+                )?;
+                let bytes = renderer.map_texture(&mapping)?;
+                let stride = size.w as usize * 4;
+                let mut pixels = bytes.to_vec();
+                if mapping.flipped() {
+                    for (dst, src) in pixels
+                        .chunks_exact_mut(stride)
+                        .zip(bytes.chunks_exact(stride).rev())
+                    {
+                        dst.copy_from_slice(src);
+                    }
+                }
+                let image = cairo::ImageSurface::create_for_data(
+                    pixels,
+                    cairo::Format::ARgb32,
+                    size.w,
+                    size.h,
+                    size.w * 4,
+                )?;
+                image.write_to_png(&mut std::fs::File::create(path.with_extension("png"))?)?;
+                std::fs::remove_file(&path)?;
+                Ok(())
+            })();
+            if let Err(err) = capture {
+                tracing::warn!(?err, "nested frame capture failed");
+            }
+        }
+    }
     drop(framebuffer);
 
+    // Even an unchanged frame must release callbacks requested by clients.
+    send_frame_callbacks(space, output, *start_time, ime_popups);
     let Some(damage) = damage else {
         return Ok(RenderOutcome::Idle);
     };
 
     // Let clients know they can draw their next frame before we block in submit.
-    send_frame_callbacks(space, output, *start_time);
     winit.backend.submit(Some(&damage))?;
     Ok(RenderOutcome::Presented)
 }
@@ -167,6 +215,7 @@ fn render_drm(
     cursor_location: Point<f64, Logical>,
     cursor_theme: &mut CursorTheme,
     ime_popups: &[PopupSurface],
+    headers: &[crate::decoration::HeaderFrame],
 ) -> Result<RenderOutcome, Box<dyn std::error::Error>> {
     if !drm.active {
         return Ok(RenderOutcome::Idle);
@@ -189,6 +238,7 @@ fn render_drm(
         preview,
         border_rect,
         &border_buffers,
+        headers,
     )?;
     let cursor = cursor_element(renderer, cursor_status, cursor_location, cursor_theme);
     let ime = ime_elements(renderer, ime_popups);
@@ -218,6 +268,7 @@ fn render_drm(
             .map_err(|err| std::io::Error::other(format!("DRM render failed: {err:?}")))?;
         result.is_empty
     };
+    send_frame_callbacks(space, output, *start_time, ime_popups);
     if empty {
         return Ok(RenderOutcome::Idle);
     }
@@ -226,28 +277,33 @@ fn render_drm(
         .queue_frame(())
         .map_err(|err| std::io::Error::other(format!("DRM queue_frame failed: {err:?}")))?;
     drm.frame_pending = true;
-    send_frame_callbacks(space, output, *start_time);
     Ok(RenderOutcome::Presented)
 }
 
 fn focused_border_rect(state: &State) -> Option<Rectangle<i32, Logical>> {
+    if !state.focus_border_enabled {
+        return None;
+    }
     let window = state.focused.as_ref()?;
     let entry = state.managed(window)?;
     if entry.mode == WindowMode::Fullscreen || entry.minimized {
         return None;
     }
     let location = state.space.element_location(window)?;
-    let bbox = window.bbox();
     let geometry = window.geometry();
-    // If the client never set xdg window geometry, `geometry()` falls back to
-    // `bbox()`, which includes the CSD shadow. Drawing a ring there is exactly
-    // the gap the user sees. Suppress the ring instead of drawing a wrong one.
-    if geometry == bbox {
-        return None;
-    }
-    let content = Rectangle::new(location + geometry.loc, geometry.size);
+    Some(focus_border_geometry(location, geometry))
+}
+
+fn focus_border_geometry(
+    location: Point<i32, Logical>,
+    geometry: Rectangle<i32, Logical>,
+) -> Rectangle<i32, Logical> {
+    // Space maps an element's geometry origin, not its root wl_surface origin.
+    // Its renderer already subtracts geometry.loc from the surface position;
+    // adding that offset here a second time shifts the ring into the window.
+    let content = Rectangle::new(location, geometry.size);
     // Draw the 2px ring just outside the content instead of on top of it.
-    Some(Rectangle::new(
+    Rectangle::new(
         Point::from((
             content.loc.x - BORDER_THICKNESS,
             content.loc.y - BORDER_THICKNESS,
@@ -256,7 +312,7 @@ fn focused_border_rect(state: &State) -> Option<Rectangle<i32, Logical>> {
             content.size.w + 2 * BORDER_THICKNESS,
             content.size.h + 2 * BORDER_THICKNESS,
         )),
-    ))
+    )
 }
 
 fn border_buffers(rect: Rectangle<i32, Logical>) -> Vec<SolidColorBuffer> {
@@ -278,9 +334,79 @@ fn frame_parts(
     preview: &Option<SnapPreview>,
     border_rect: Option<Rectangle<i32, Logical>>,
     border_buffers: &[SolidColorBuffer],
+    headers: &[crate::decoration::HeaderFrame],
 ) -> Result<(Vec<YimiSpaceElement>, Vec<SolidColorRenderElement>), Box<dyn std::error::Error>> {
-    let space_elements =
-        space_render_elements::<GlesRenderer, Window, _>(renderer, [space], output, 1.0)?;
+    let scale = Scale::from(output.current_scale().fractional_scale());
+    let mut space_elements = Vec::new();
+    let map = layer_map_for_output(output);
+    let render_layers = |renderer: &mut GlesRenderer, upper: bool| {
+        map.layers()
+            .rev()
+            .filter(|layer| matches!(layer.layer(), Layer::Top | Layer::Overlay) == upper)
+            .filter_map(|layer| map.layer_geometry(layer).map(|geo| (layer, geo)))
+            .flat_map(|(layer, geo)| {
+                layer.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
+                    renderer,
+                    geo.loc.to_physical_precise_round(scale),
+                    scale,
+                    1.0,
+                )
+            })
+            .map(SceneElements::Surface)
+            .collect::<Vec<_>>()
+    };
+    space_elements.extend(render_layers(renderer, true));
+    for window in space.elements().rev() {
+        let Some(content_origin) = space.element_location(window) else {
+            continue;
+        };
+        let root_origin = content_origin - window.geometry().loc;
+        let Some(surface) = window.wl_surface() else {
+            continue;
+        };
+        // Popup trees are above their own header; a higher window covers the
+        // complete lower window, including its header.
+        for (popup, offset) in PopupManager::popups_for_surface(&surface) {
+            let location = root_origin + window.geometry().loc + offset - popup.geometry().loc;
+            space_elements.extend(
+                render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
+                    renderer,
+                    popup.wl_surface(),
+                    location.to_physical_precise_round(scale),
+                    scale,
+                    1.0,
+                    Kind::Unspecified,
+                )
+                .into_iter()
+                .map(SceneElements::Surface),
+            );
+        }
+        if let Some(header) = headers.iter().find(|header| &header.window == window) {
+            let element = MemoryRenderBufferRenderElement::from_buffer(
+                renderer,
+                header.location.to_f64().to_physical(scale),
+                &header.buffer,
+                None,
+                None,
+                None,
+                Kind::Unspecified,
+            )?;
+            space_elements.push(SceneElements::Header(element));
+        }
+        space_elements.extend(
+            render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
+                renderer,
+                &surface,
+                root_origin.to_physical_precise_round(scale),
+                scale,
+                1.0,
+                Kind::Unspecified,
+            )
+            .into_iter()
+            .map(SceneElements::Surface),
+        );
+    }
+    space_elements.extend(render_layers(renderer, false));
 
     let mut solids = Vec::new();
     if let Some(preview) = preview.as_ref() {
@@ -335,7 +461,7 @@ fn frame_parts(
 fn assemble<'a>(
     space_elements: Vec<YimiSpaceElement>,
     solids: &'a [SolidColorRenderElement],
-) -> Vec<YimiRenderElements<'a, GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>> {
+) -> Vec<YimiRenderElements<'a, GlesRenderer>> {
     // Front-to-back: chrome (border/preview) is above windows; windows and
     // layer surfaces keep the order returned by `space_render_elements`.
     let mut elements = Vec::with_capacity(space_elements.len() + solids.len());
@@ -381,10 +507,23 @@ fn ime_elements(
     elements
 }
 
-fn send_frame_callbacks(space: &Space<Window>, output: &Output, start_time: Instant) {
+fn send_frame_callbacks(
+    space: &Space<Window>,
+    output: &Output,
+    start_time: Instant,
+    ime_popups: &[PopupSurface],
+) {
     let time = start_time.elapsed();
     for window in space.elements().cloned().collect::<Vec<_>>() {
         window.send_frame(output, time, None, |_, _| Some(output.clone()));
+    }
+    for layer in layer_map_for_output(output).layers() {
+        layer.send_frame(output, time, None, |_, _| Some(output.clone()));
+    }
+    for popup in ime_popups {
+        send_frames_surface_tree(popup.wl_surface(), output, time, None, |_, _| {
+            Some(output.clone())
+        });
     }
 }
 
@@ -453,6 +592,23 @@ fn cursor_element(
                     None
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn focus_border_uses_space_location_despite_csd_surface_offset() {
+        let location = Point::from((80, 36));
+        let expected = Rectangle::new((78, 34).into(), (804, 604).into());
+        for offset in [(0, 0), (64, 56), (-12, -8)] {
+            assert_eq!(
+                focus_border_geometry(location, Rectangle::new(offset.into(), (800, 600).into())),
+                expected
+            );
         }
     }
 }

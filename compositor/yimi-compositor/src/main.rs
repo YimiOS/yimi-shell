@@ -15,10 +15,11 @@
 //! Placement follows Umbriel stacking: centered floating windows that shift
 //! diagonally only when they would completely cover a visible window.
 //! Interactive resize is implemented via xdg-shell resize requests. The DRM
-//! backend still needs a real TTY acceptance run; SSD, XWayland and input
-//! methods are later slices.
+//! backend still needs further real TTY acceptance. Negotiated compact server
+//! decorations and input methods are implemented; XWayland remains pending.
 
 mod cursor;
+mod decoration;
 mod drm;
 mod input;
 mod ipc;
@@ -28,10 +29,11 @@ mod state;
 mod xdg;
 
 use std::{
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use smithay::{
@@ -360,6 +362,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     println!("WAYLAND_DISPLAY={socket_name}");
     println!("YIMI_COMPOSITOR_SOCKET={}", ipc_path.display());
     let size = match &state.backend_data {
+        #[cfg(test)]
+        BackendData::HeadlessTest => (0, 0),
         BackendData::Drm(drm) => (i32::from(drm.mode.size().0), i32::from(drm.mode.size().1)),
         BackendData::Winit(_) => match state.output.current_mode() {
             Some(mode) => (mode.size.w, mode.size.h),
@@ -368,6 +372,41 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     println!("Yimi compositor ready; {}x{}", size.0, size.1);
     tracing::info!(socket = %state.socket_name, size = ?size, "compositor ready");
+
+    // The bus was started before our Wayland socket existed. Publish the real
+    // display before any client can activate GTK portals or other GUI services.
+    // Do not import into systemd: other sessions may share the user manager.
+    if options.drm || std::env::var_os("YIMI_UPDATE_ACTIVATION_ENV").is_some() {
+        let mut update = Command::new("timeout");
+        update
+            .args(["5", "dbus-update-activation-environment"])
+            .arg(format!("WAYLAND_DISPLAY={socket_name}"))
+            .args(["DISPLAY=", "GDK_BACKEND=wayland"])
+            .arg(format!(
+                "XDG_CURRENT_DESKTOP={}",
+                std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "Yimi".into())
+            ));
+        for name in [
+            "XDG_CONFIG_HOME",
+            "XDG_CONFIG_DIRS",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+        ] {
+            if let Ok(value) = std::env::var(name) {
+                update.arg(format!("{name}={value}"));
+            }
+        }
+        let result = update.status();
+        match result {
+            Ok(status) if status.success() => {
+                tracing::info!("session D-Bus activation environment ready")
+            }
+            result => tracing::warn!(
+                ?result,
+                "could not update session D-Bus activation environment"
+            ),
+        }
+    }
 
     let cursor_theme = state.cursor_theme.theme_name().to_string();
     let cursor_size = state.cursor_theme.size();
@@ -439,6 +478,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             drm.frame_pending = false;
                             state.redraw_needed = true;
                             tracing::info!("DRM session activated");
+                            state.sync_keyboard_leds();
                         }
                         SessionEvent::PauseSession => {
                             drm.manager.device_mut().pause();
@@ -452,6 +492,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             event_loop.handle().insert_source(
                 libinput,
                 |event, _metadata, state: &mut State| {
+                    use smithay::{backend::input::InputEvent, reexports::input::DeviceCapability};
+                    match &event {
+                        InputEvent::DeviceAdded { device }
+                            if device.has_capability(DeviceCapability::Keyboard) =>
+                        {
+                            state.keyboard_devices.push(device.clone());
+                            state.sync_keyboard_leds();
+                        }
+                        InputEvent::DeviceRemoved { device } => {
+                            state.keyboard_devices.retain(|known| known != device);
+                        }
+                        _ => {}
+                    }
                     // Ignore input while the VT is switched away; libseat has
                     // already revoked the devices.
                     if matches!(&state.backend_data, BackendData::Drm(drm) if drm.active) {
@@ -463,6 +516,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             while state.running {
                 if let Err(err) = event_loop.dispatch(Some(Duration::from_millis(16)), &mut state) {
                     tracing::error!(?err, "event loop error");
+                    break;
+                }
+                // An IPC quit received during dispatch must not submit a final
+                // DRM frame (which may block in the driver) before shutdown.
+                if !state.running {
                     break;
                 }
 
@@ -481,11 +539,89 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     tracing::info!(frame_count, "compositor shutting down");
-    for child in &mut children {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
+    let shutdown_started = Instant::now();
+    cleanup_session_children(&mut children);
+    tracing::info!(
+        elapsed_ms = shutdown_started.elapsed().as_millis(),
+        "session children cleanup complete"
+    );
+    let release_started = Instant::now();
+    drop(state);
+    tracing::info!(
+        elapsed_ms = release_started.elapsed().as_millis(),
+        "compositor state and graphics released"
+    );
+    let release_started = Instant::now();
+    drop(event_loop);
+    tracing::info!(
+        elapsed_ms = release_started.elapsed().as_millis(),
+        "session event sources released"
+    );
+    tracing::info!(
+        elapsed_ms = shutdown_started.elapsed().as_millis(),
+        "compositor shutdown complete"
+    );
     Ok(())
+}
+
+/// Terminate only the process groups created by this compositor. Reap leaders
+/// while waiting so an already-exited child does not keep its group "alive".
+/// A stuck process must not block logout in an unconditional wait().
+fn cleanup_session_children(children: &mut [Child]) {
+    use rustix::process::{kill_process_group, test_kill_process_group, Pid, Signal};
+
+    let mut groups: Vec<Pid> = children
+        .iter()
+        .filter_map(|child| Pid::from_raw(child.id() as i32))
+        .collect();
+    for group in &groups {
+        let _ = kill_process_group(*group, Signal::TERM);
+    }
+    let grace_deadline = Instant::now() + Duration::from_millis(200);
+    loop {
+        for child in children.iter_mut() {
+            let _ = child.try_wait();
+        }
+        groups.retain(|group| test_kill_process_group(*group).is_ok());
+        if groups.is_empty() || Instant::now() >= grace_deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if !groups.is_empty() {
+        tracing::warn!(
+            groups = groups.len(),
+            "session children exceeded exit grace period; forcing remaining groups"
+        );
+        for group in groups {
+            let _ = kill_process_group(group, Signal::KILL);
+        }
+    }
+    let reap_deadline = Instant::now() + Duration::from_millis(200);
+    loop {
+        let pending = children
+            .iter_mut()
+            .filter_map(|child| match child.try_wait() {
+                Ok(Some(_)) => None,
+                Ok(None) => Some(child.id()),
+                Err(err) => {
+                    tracing::warn!(pid = child.id(), ?err, "failed to reap session child");
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        if pending.is_empty() {
+            return;
+        }
+        if Instant::now() >= reap_deadline {
+            tracing::warn!(
+                ?pending,
+                "session children still exiting; continuing compositor shutdown"
+            );
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// Present one frame and translate the backend outcome into "keep rendering".
@@ -550,6 +686,7 @@ fn spawn_commands(
     let mut children = Vec::new();
     for command in commands {
         let result = Command::new("sh")
+            .process_group(0)
             .arg("-c")
             .arg(command)
             .env("WAYLAND_DISPLAY", socket_name)
@@ -570,4 +707,42 @@ fn spawn_commands(
         }
     }
     children
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+    use std::{io::Read, os::unix::process::ExitStatusExt, process::Stdio};
+
+    fn child_with_term_policy(ignore_term: bool) -> Child {
+        let script = if ignore_term {
+            "trap '' TERM; printf ready; exec sleep 60"
+        } else {
+            "printf ready; exec sleep 60"
+        };
+        let mut child = Command::new("sh")
+            .process_group(0)
+            .args(["-c", script])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = [0; 5];
+        child.stdout.take().unwrap().read_exact(&mut ready).unwrap();
+        assert_eq!(&ready, b"ready");
+        child
+    }
+
+    #[test]
+    fn cooperative_session_child_exits_on_term() {
+        let mut children = [child_with_term_policy(false)];
+        cleanup_session_children(&mut children);
+        assert_eq!(children[0].try_wait().unwrap().unwrap().signal(), Some(15));
+    }
+
+    #[test]
+    fn term_ignoring_session_child_is_killed_and_reaped() {
+        let mut children = [child_with_term_policy(true)];
+        cleanup_session_children(&mut children);
+        assert_eq!(children[0].try_wait().unwrap().unwrap().signal(), Some(9));
+    }
 }

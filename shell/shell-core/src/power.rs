@@ -25,26 +25,32 @@ impl PowerAction {
         log_info!("power: {}", self.label());
         match self {
             // 注销必须同时适配 niri 和自研合成器：niri 用它的 quit action，
-            // Smithay 会话没有 niri，改为结束当前 logind session。
+            // Smithay 通过其私有 IPC 正常退出，不影响其他用户会话。
             PowerAction::Logout => {
                 if std::env::var("YIMI_COMPOSITOR").as_deref() == Ok("smithay") {
-                    match std::env::var("XDG_SESSION_ID") {
-                        Ok(session) => {
-                            // fcitx5's SIGTERM handler can block in its config
-                            // save path for logind's full stop timeout (~90s),
-                            // and the compositor may ignore logind's TERM while
-                            // it is blocked in DRM. Ask fcitx to exit, then
-                            // force it, start logind, and finally kill the
-                            // compositor if the session still has not ended.
-                            let script = "timeout 1 fcitx5-remote -e 2>/dev/null || true; \
-                                pkill -KILL -x fcitx5 2>/dev/null || true; \
-                                loginctl terminate-session \"$1\" & \
-                                sleep 2; \
-                                pkill -KILL -x yimi-compositor 2>/dev/null || true";
-                            spawn_process("sh", &["-c", script, "yimi-logout", &session])
-                        }
-                        Err(_) => spawn_process("systemctl", &["--user", "exit"]),
-                    }
+                    std::thread::Builder::new()
+                        .name("yimi-session-logout".into())
+                        .spawn(|| {
+                            let started = std::time::Instant::now();
+                            let unix_ms = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_millis();
+                            log_info!("logout: sending session quit request unix_ms={unix_ms}");
+                            let result =
+                                crate::SmithayClient::from_env().and_then(|client| client.quit());
+                            match result {
+                                Ok(()) => log_info!(
+                                    "logout: session quit acknowledged in {} ms",
+                                    started.elapsed().as_millis()
+                                ),
+                                Err(err) => crate::log_warn!(
+                                    "logout IPC failed after {} ms: {err}",
+                                    started.elapsed().as_millis()
+                                ),
+                            }
+                        })?;
+                    Ok(())
                 } else {
                     spawn_process("niri", &["msg", "action", "quit", "--skip-confirmation"])
                 }

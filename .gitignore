@@ -5,6 +5,10 @@
 target/
 **/target/
 
+# Python
+__pycache__/
+*.py[cod]
+
 # Local
 .cargo-home/
 **/.run/

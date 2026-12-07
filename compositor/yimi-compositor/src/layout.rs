@@ -90,9 +90,10 @@ pub fn drag_position(
     (initial_location.to_f64() + (current_pointer - start_pointer)).to_i32_round()
 }
 
-/// A half/quarter placement selected by dragging a window to an edge/corner.
+/// Placement shared by pointer edge drops and keyboard layout shortcuts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapRegion {
+    Maximized,
     LeftHalf,
     RightHalf,
     TopHalf,
@@ -117,33 +118,31 @@ pub fn center_over(
     ))
 }
 
-/// Pick a drop zone from the pointer position. The outer 18% (minimum 24px)
-/// of each edge activates half/quarter placement; the center returns `None`.
+/// Pointer snap zones are deliberately narrow and independent of output size.
+/// Keyboard half/quarter shortcuts remain available, but dragging only selects
+/// left/right halves or top-edge maximize. There is no bottom drop zone.
 pub fn snap_region(
     pointer: Point<f64, Logical>,
     output: Rectangle<i32, Logical>,
 ) -> Option<SnapRegion> {
-    let edge_x = (output.size.w as f64 * 0.18)
-        .max(24.0)
-        .min(output.size.w as f64 / 3.0);
-    let edge_y = (output.size.h as f64 * 0.18)
-        .max(24.0)
-        .min(output.size.h as f64 / 3.0);
-    let left = pointer.x < output.loc.x as f64 + edge_x;
-    let right = pointer.x > output.loc.x as f64 + output.size.w as f64 - edge_x;
-    let top = pointer.y < output.loc.y as f64 + edge_y;
-    let bottom = pointer.y > output.loc.y as f64 + output.size.h as f64 - edge_y;
-
-    match (left, right, top, bottom) {
-        (true, _, true, _) => Some(SnapRegion::TopLeft),
-        (_, true, true, _) => Some(SnapRegion::TopRight),
-        (true, _, _, true) => Some(SnapRegion::BottomLeft),
-        (_, true, _, true) => Some(SnapRegion::BottomRight),
-        (true, false, false, false) => Some(SnapRegion::LeftHalf),
-        (false, true, false, false) => Some(SnapRegion::RightHalf),
-        (false, false, true, false) => Some(SnapRegion::TopHalf),
-        (false, false, false, true) => Some(SnapRegion::BottomHalf),
-        _ => None,
+    const EDGE: f64 = 8.0;
+    let x = pointer.x - output.loc.x as f64;
+    let y = pointer.y - output.loc.y as f64;
+    let w = output.size.w as f64;
+    let h = output.size.h as f64;
+    // Do not snap onto this output while the pointer is outside its bounds.
+    if x < 0. || y < 0. || x >= w || y >= h {
+        return None;
+    }
+    // Top wins at corners: reaching the top always fills the usable area.
+    if y < EDGE {
+        Some(SnapRegion::Maximized)
+    } else if x < EDGE {
+        Some(SnapRegion::LeftHalf)
+    } else if x >= w - EDGE {
+        Some(SnapRegion::RightHalf)
+    } else {
+        None
     }
 }
 
@@ -152,6 +151,7 @@ pub fn snap_geometry(area: Rectangle<i32, Logical>, region: SnapRegion) -> Recta
     let half_w = (area.size.w / 2).max(1);
     let half_h = (area.size.h / 2).max(1);
     let (loc, size) = match region {
+        SnapRegion::Maximized => (area.loc, (area.size.w, area.size.h)),
         SnapRegion::LeftHalf => (area.loc, (half_w, area.size.h)),
         SnapRegion::RightHalf => (
             Point::from((area.loc.x + half_w, area.loc.y)),
@@ -368,28 +368,40 @@ mod tests {
     }
 
     #[test]
-    fn snap_region_detects_edges_and_corners() {
+    fn pointer_snap_requires_narrow_edges_and_has_no_bottom_zone() {
         let out = output();
         assert_eq!(
             snap_region((5.0, 400.0).into(), out),
             Some(SnapRegion::LeftHalf)
         );
         assert_eq!(
-            snap_region((1270.0, 400.0).into(), out),
+            snap_region((1275.0, 400.0).into(), out),
             Some(SnapRegion::RightHalf)
         );
         assert_eq!(
             snap_region((640.0, 5.0).into(), out),
-            Some(SnapRegion::TopHalf)
+            Some(SnapRegion::Maximized)
         );
-        assert_eq!(
-            snap_region((640.0, 795.0).into(), out),
-            Some(SnapRegion::BottomHalf)
-        );
+        assert_eq!(snap_region((640.0, 795.0).into(), out), None);
         assert_eq!(
             snap_region((5.0, 5.0).into(), out),
-            Some(SnapRegion::TopLeft)
+            Some(SnapRegion::Maximized)
         );
+        for point in [
+            (8., 400.),
+            (1271., 400.),
+            (640., 8.),
+            (150., 100.),
+            (-1., 100.),
+        ] {
+            assert_eq!(snap_region(point.into(), out), None);
+        }
+        let shifted = Rectangle::new((100, 50).into(), (1280, 800).into());
+        assert_eq!(
+            snap_region((740., 55.).into(), shifted),
+            Some(SnapRegion::Maximized)
+        );
+        assert_eq!(snap_region((740., 150.).into(), shifted), None);
         assert_eq!(snap_region((640.0, 400.0).into(), out), None);
     }
 

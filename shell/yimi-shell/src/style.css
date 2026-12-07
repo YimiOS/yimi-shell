@@ -55,12 +55,12 @@ window.dock-window {
   color: #ffffff;
 }
 
-.workspace:focus,
-.dock-button:focus,
-.panel-icon-button:focus,
-.menu-button:focus,
-.card-button:focus,
-.card-action:focus {
+.workspace:focus-visible,
+.dock-button:focus-visible,
+.panel-icon-button:focus-visible,
+.menu-button:focus-visible,
+.card-button:focus-visible,
+.card-action:focus-visible {
   outline: 2px solid alpha(@tdesign_brand, 0.55);
   outline-offset: 1px;
 }

@@ -17,13 +17,16 @@ use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
         renderer::{
-            damage::OutputDamageTracker, element::solid::SolidColorBuffer, gles::GlesRenderer,
-            utils::on_commit_buffer_handler, Color32F, ImportDma,
+            damage::OutputDamageTracker,
+            element::solid::SolidColorBuffer,
+            gles::GlesRenderer,
+            utils::{on_commit_buffer_handler, with_renderer_surface_state},
+            Color32F, ImportDma,
         },
         winit::WinitGraphicsBackend,
     },
     desktop::{layer_map_for_output, space::Space, LayerSurface, PopupKind, PopupManager, Window},
-    input::{pointer::CursorImageStatus, Seat, SeatHandler, SeatState},
+    input::{keyboard::LedState, pointer::CursorImageStatus, Seat, SeatHandler, SeatState},
     output::Output,
     reexports::{
         wayland_protocols::xdg::{
@@ -40,8 +43,8 @@ use smithay::{
     wayland::{
         buffer::BufferHandler,
         compositor::{
-            self, get_parent, with_states, CompositorClientState, CompositorHandler,
-            CompositorState, SubsurfaceCachedState,
+            get_parent, with_states, CompositorClientState, CompositorHandler, CompositorState,
+            SubsurfaceCachedState,
         },
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         input_method::{InputMethodHandler, InputMethodManagerState, PopupSurface},
@@ -49,14 +52,19 @@ use smithay::{
         seat::WaylandFocus,
         selection::{
             data_device::{
-                ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
+                set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState,
+                ServerDndGrabHandler,
             },
-            SelectionHandler,
+            ext_data_control,
+            primary_selection::{
+                set_primary_focus, PrimarySelectionHandler, PrimarySelectionState,
+            },
+            wlr_data_control, SelectionHandler,
         },
         shell::{
             wlr_layer::{
-                Layer, LayerSurface as WlrLayerSurface, LayerSurfaceData, WlrLayerShellHandler,
-                WlrLayerShellState,
+                KeyboardInteractivity, Layer, LayerSurface as WlrLayerSurface, LayerSurfaceData,
+                WlrLayerShellHandler, WlrLayerShellState,
             },
             xdg::{
                 decoration::{XdgDecorationHandler, XdgDecorationState},
@@ -85,8 +93,15 @@ pub enum WindowMode {
     Fullscreen,
 }
 
-/// Compositor-side state for a toplevel, independent of whether it is currently
-/// mapped in `Space` (hidden by workspace or minimized).
+/// Fullscreen state is separate from the normal/maximized restore target.
+#[derive(Clone)]
+pub struct FullscreenRestore {
+    mode: WindowMode,
+    location: Point<i32, Logical>,
+    size: Option<Size<i32, Logical>>,
+}
+
+/// Toplevel state independent of its current visibility in Space.
 #[derive(Clone)]
 pub struct ManagedWindow {
     pub id: u64,
@@ -99,6 +114,7 @@ pub struct ManagedWindow {
     pub minimized: bool,
     pub restore_location: Option<Point<i32, Logical>>,
     pub restore_size: Option<Size<i32, Logical>>,
+    pub fullscreen_restore: Option<FullscreenRestore>,
 }
 
 /// State captured on a pointer press so xdg-shell `move` requests can start a
@@ -151,6 +167,8 @@ pub struct WinitData {
 pub enum BackendData {
     Winit(WinitData),
     Drm(crate::drm::DrmData),
+    #[cfg(test)]
+    HeadlessTest,
 }
 
 #[derive(Default)]
@@ -174,6 +192,11 @@ pub struct State {
 
     pub compositor_state: CompositorState,
     pub data_device_state: DataDeviceState,
+    pub primary_selection_state: PrimarySelectionState,
+    pub wlr_data_control_state: wlr_data_control::DataControlState,
+    pub ext_data_control_state: ext_data_control::DataControlState,
+    pub keyboard_devices: Vec<smithay::reexports::input::Device>,
+    pub keyboard_leds: LedState,
     pub shm_state: ShmState,
     pub seat_state: SeatState<Self>,
     pub seat: Seat<Self>,
@@ -190,6 +213,13 @@ pub struct State {
     pub ime_popups: Vec<PopupSurface>,
 
     pub focused: Option<Window>,
+    pub header_cache: crate::decoration::HeaderCache,
+    pub decoration_hover: Option<(u64, crate::decoration::Hit)>,
+    pub decoration_press: Option<(u64, crate::decoration::Hit)>,
+    pub last_title_click: Option<(u64, u32, Point<f64, Logical>)>,
+    /// External focus rings are opt-in until client geometry is validated
+    /// across GTK/Qt/Electron; CSD activation and Dock focus dots stay active.
+    pub focus_border_enabled: bool,
     pub focused_layer: Option<LayerSurface>,
     /// Cursor requested by the focused client. Named cursors use the built-in
     /// arrow; surface cursors are rendered directly (DRM backend only).
@@ -237,6 +267,17 @@ impl State {
 
         let compositor_state = CompositorState::new::<Self>(&dh);
         let data_device_state = DataDeviceState::new::<Self>(&dh);
+        let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
+        let wlr_data_control_state = wlr_data_control::DataControlState::new::<Self, _>(
+            &dh,
+            Some(&primary_selection_state),
+            |_| true,
+        );
+        let ext_data_control_state = ext_data_control::DataControlState::new::<Self, _>(
+            &dh,
+            Some(&primary_selection_state),
+            |_| true,
+        );
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
         let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
         let xdg_decoration_state = XdgDecorationState::new::<Self>(&dh);
@@ -270,6 +311,11 @@ impl State {
             _dmabuf_global: dmabuf_global,
             compositor_state,
             data_device_state,
+            primary_selection_state,
+            wlr_data_control_state,
+            ext_data_control_state,
+            keyboard_devices: Vec::new(),
+            keyboard_leds: LedState::default(),
             shm_state,
             seat_state,
             seat,
@@ -284,6 +330,11 @@ impl State {
             _virtual_keyboard_manager_state: virtual_keyboard_manager_state,
             ime_popups: Vec::new(),
             focused: None,
+            header_cache: crate::decoration::HeaderCache::default(),
+            decoration_hover: None,
+            decoration_press: None,
+            last_title_click: None,
+            focus_border_enabled: std::env::var("YIMI_FOCUS_BORDER").as_deref() == Ok("1"),
             focused_layer: None,
             cursor_status: CursorImageStatus::default_named(),
             cursor_location: Point::from((0.0, 0.0)),
@@ -428,6 +479,11 @@ impl State {
         let method = request.request.method.clone();
         let params = request.request.params.clone();
         let result: Result<Value, String> = match method.as_str() {
+            yimi_compositor_ipc::METHOD_QUIT => {
+                tracing::info!("quit requested through session IPC");
+                self.running = false;
+                Ok(Value::Null)
+            }
             METHOD_VERSION => Ok(serde_json::to_value(VersionInfo {
                 version: VERSION,
                 name: "yimi-compositor".to_string(),
@@ -511,12 +567,28 @@ impl State {
             minimized: false,
             restore_location: None,
             restore_size: None,
+            fullscreen_restore: None,
         });
         self.focus_stack.retain(|entry| entry != window);
         self.focus_stack.insert(0, window.clone());
     }
 
     pub fn unregister_window(&mut self, window: &Window) {
+        if let Some(id) = self.managed(window).map(|entry| entry.id) {
+            if self.decoration_hover.is_some_and(|(hover, _)| hover == id) {
+                self.decoration_hover = None;
+                self.cursor_status = CursorImageStatus::default_named();
+            }
+            if self.decoration_press.is_some_and(|(press, _)| press == id) {
+                self.decoration_press = None;
+            }
+            if self
+                .last_title_click
+                .is_some_and(|(click, _, _)| click == id)
+            {
+                self.last_title_click = None;
+            }
+        }
         self.windows.retain(|entry| &entry.window != window);
         self.focus_stack.retain(|entry| entry != window);
     }
@@ -554,7 +626,13 @@ impl State {
 
     /// Apply a stacking drop zone, resizing and moving the window in one step.
     pub fn snap_window(&mut self, window: &Window, region: layout::SnapRegion) {
-        let target = layout::snap_geometry(self.work_area(), region);
+        // Use the regular maximize transition, not just a full-size resize:
+        // clients need the Maximized state and a valid restore geometry.
+        if region == layout::SnapRegion::Maximized {
+            self.set_maximized(window, true);
+            return;
+        }
+        let target = self.window_work_area(window, layout::snap_geometry(self.work_area(), region));
         if let Some(toplevel) = window.toplevel() {
             toplevel.with_pending_state(|state| {
                 state.size = Some(target.size);
@@ -674,7 +752,7 @@ impl State {
             return;
         }
 
-        let area = self.work_area();
+        let area = self.window_work_area(window, self.work_area());
         if maximized {
             let location = self
                 .space
@@ -750,12 +828,11 @@ impl State {
                 .unwrap_or(entry.location);
             let size = window.geometry().size;
             if let Some(entry) = self.managed_mut(window) {
-                // Keep the pre-fullscreen geometry only when coming from Normal;
-                // a maximized window already has restore fields.
-                if entry.mode == WindowMode::Normal {
-                    entry.restore_location = Some(location);
-                    entry.restore_size = (size.w > 0 && size.h > 0).then_some(size);
-                }
+                entry.fullscreen_restore = Some(FullscreenRestore {
+                    mode: entry.mode,
+                    location,
+                    size: (size.w > 0 && size.h > 0).then_some(size),
+                });
                 entry.mode = WindowMode::Fullscreen;
                 entry.location = area.loc;
             }
@@ -763,24 +840,36 @@ impl State {
             if let Some(toplevel) = window.toplevel() {
                 toplevel.with_pending_state(|state| {
                     state.states.set(xdg_toplevel::State::Fullscreen);
+                    state.states.unset(xdg_toplevel::State::Maximized);
                     state.size = Some(area.size);
                 });
                 let _ = toplevel.send_configure();
             }
             tracing::info!(?area, "entered fullscreen");
         } else {
-            let location = entry.restore_location.unwrap_or(entry.location);
-            let size = entry.restore_size;
+            let FullscreenRestore {
+                mode,
+                location,
+                size,
+            } = entry.fullscreen_restore.unwrap_or(FullscreenRestore {
+                mode: WindowMode::Normal,
+                location: entry.location,
+                size: None,
+            });
             if let Some(entry) = self.managed_mut(window) {
-                entry.mode = WindowMode::Normal;
+                entry.mode = mode;
                 entry.location = location;
-                entry.restore_location = None;
-                entry.restore_size = None;
+                entry.fullscreen_restore = None;
             }
             self.space.map_element(window.clone(), location, false);
             if let Some(toplevel) = window.toplevel() {
                 toplevel.with_pending_state(|state| {
                     state.states.unset(xdg_toplevel::State::Fullscreen);
+                    if mode == WindowMode::Maximized {
+                        state.states.set(xdg_toplevel::State::Maximized);
+                    } else {
+                        state.states.unset(xdg_toplevel::State::Maximized);
+                    }
                     state.size = size;
                 });
                 let _ = toplevel.send_configure();
@@ -892,10 +981,10 @@ impl State {
     }
 
     pub fn window_for_surface(&self, surface: &WlSurface) -> Option<Window> {
-        self.space
-            .elements()
-            .find(|window| window.wl_surface().as_deref() == Some(surface))
-            .cloned()
+        self.windows
+            .iter()
+            .find(|entry| entry.window.wl_surface().as_deref() == Some(surface))
+            .map(|entry| entry.window.clone())
     }
 
     pub fn focused_toplevel(&self) -> Option<ToplevelSurface> {
@@ -930,6 +1019,10 @@ impl State {
     }
 
     pub fn focus_window(&mut self, window: &Window) {
+        if let Some(layer) = self.exclusive_keyboard_layer() {
+            self.focus_layer(&layer);
+            return;
+        }
         let Some(entry) = self.managed(window).cloned() else {
             return;
         };
@@ -973,24 +1066,83 @@ impl State {
                 }
             }
         }
+        self.request_redraw();
     }
 
     pub fn clear_keyboard_focus(&mut self) {
+        if let Some(layer) = self.exclusive_keyboard_layer() {
+            self.focus_layer(&layer);
+            return;
+        }
         let serial = crate::input::next_serial();
         if let Some(keyboard) = self.seat.get_keyboard() {
             keyboard.set_focus(self, None, serial);
         }
         self.focused = None;
         self.focused_layer = None;
+        self.request_redraw();
     }
 
     pub fn focus_layer(&mut self, layer: &LayerSurface) {
+        let layer = self
+            .exclusive_keyboard_layer()
+            .unwrap_or_else(|| layer.clone());
+        if !Self::layer_is_mapped(&layer) || !layer.can_receive_keyboard_focus() {
+            return;
+        }
+        if self.focused_layer.as_ref() == Some(&layer) {
+            return;
+        }
         let serial = crate::input::next_serial();
         if let Some(keyboard) = self.seat.get_keyboard() {
             keyboard.set_focus(self, Some(layer.wl_surface().clone()), serial);
         }
         self.focused = None;
         self.focused_layer = Some(layer.clone());
+        for window in self.space.elements() {
+            window.set_activated(false);
+            if let Some(toplevel) = window.toplevel() {
+                if toplevel.is_initial_configure_sent() {
+                    let _ = toplevel.send_pending_configure();
+                }
+            }
+        }
+        self.broadcast_windows();
+        self.broadcast_focus();
+        self.request_redraw();
+    }
+
+    fn layer_is_mapped(layer: &LayerSurface) -> bool {
+        layer.layer_surface().alive()
+            && with_renderer_surface_state(layer.wl_surface(), |state| state.buffer().is_some())
+                .unwrap_or(false)
+    }
+
+    /// Only mapped Top/Overlay surfaces can demand exclusive keyboard focus.
+    /// Within one layer the most recently mapped surface wins.
+    pub(crate) fn exclusive_keyboard_layer(&self) -> Option<LayerSurface> {
+        let map = layer_map_for_output(&self.output);
+        for level in [Layer::Overlay, Layer::Top] {
+            if let Some(layer) = map.layers_on(level).rev().find(|layer| {
+                Self::layer_is_mapped(layer)
+                    && layer.cached_state().keyboard_interactivity
+                        == KeyboardInteractivity::Exclusive
+            }) {
+                return Some(layer.clone());
+            }
+        }
+        None
+    }
+
+    /// Reconcile focus after a layer maps, unmaps, or changes keyboard mode.
+    fn refresh_layer_keyboard_focus(&mut self) {
+        if let Some(layer) = self.exclusive_keyboard_layer() {
+            self.focus_layer(&layer);
+        } else if self.focused_layer.as_ref().is_some_and(|layer| {
+            !Self::layer_is_mapped(layer) || !layer.can_receive_keyboard_focus()
+        }) {
+            self.refocus_topmost();
+        }
     }
 
     pub fn layer_for_surface(&self, surface: &WlSurface) -> Option<LayerSurface> {
@@ -1044,6 +1196,7 @@ impl CompositorHandler for State {
                 layer.layer_surface().send_configure();
             }
             layer_map_for_output(&self.output).arrange();
+            self.refresh_layer_keyboard_focus();
             self.request_redraw();
             return;
         }
@@ -1086,7 +1239,7 @@ impl CompositorHandler for State {
             let bbox = window.bbox();
             if bbox.size.w > 0 && bbox.size.h > 0 {
                 let (_, cascade_index, fit_tried) = self.pending_placements.remove(index);
-                let area = self.work_area();
+                let area = self.window_work_area(&window, self.work_area());
                 if !fit_tried && (bbox.size.w > area.size.w || bbox.size.h > area.size.h) {
                     let fitted = Size::from((
                         bbox.size.w.min(area.size.w).max(1),
@@ -1178,7 +1331,10 @@ impl SeatHandler for State {
         &mut self.seat_state
     }
 
-    fn focus_changed(&mut self, _seat: &Seat<Self>, focused: Option<&WlSurface>) {
+    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        let client = focused.and_then(Resource::client);
+        set_data_device_focus(&self.display_handle, seat, client.clone());
+        set_primary_focus(&self.display_handle, seat, client);
         self.focused = focused.and_then(|surface| self.window_for_surface(surface));
         self.focused_layer = if self.focused.is_some() {
             None
@@ -1190,6 +1346,21 @@ impl SeatHandler for State {
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
         self.cursor_status = image;
         self.request_redraw();
+    }
+
+    fn led_state_changed(&mut self, _seat: &Seat<Self>, leds: LedState) {
+        self.keyboard_leds = leds;
+        self.sync_keyboard_leds();
+    }
+}
+
+impl State {
+    pub fn sync_keyboard_leds(&mut self) {
+        if matches!(&self.backend_data, BackendData::Drm(drm) if drm.active) {
+            for device in &mut self.keyboard_devices {
+                device.led_update(self.keyboard_leds.into());
+            }
+        }
     }
 }
 
@@ -1259,6 +1430,24 @@ impl DataDeviceHandler for State {
     }
 }
 
+impl PrimarySelectionHandler for State {
+    fn primary_selection_state(&self) -> &PrimarySelectionState {
+        &self.primary_selection_state
+    }
+}
+
+impl wlr_data_control::DataControlHandler for State {
+    fn data_control_state(&self) -> &wlr_data_control::DataControlState {
+        &self.wlr_data_control_state
+    }
+}
+
+impl ext_data_control::DataControlHandler for State {
+    fn data_control_state(&self) -> &ext_data_control::DataControlState {
+        &self.ext_data_control_state
+    }
+}
+
 impl ClientDndGrabHandler for State {}
 impl ServerDndGrabHandler for State {
     fn send(&mut self, _mime_type: String, _fd: std::os::unix::io::OwnedFd, _seat: Seat<Self>) {}
@@ -1282,6 +1471,8 @@ impl DmabufHandler for State {
                 .import_dmabuf(&dmabuf, None)
                 .is_ok(),
             BackendData::Drm(drm) => drm.renderer.import_dmabuf(&dmabuf, None).is_ok(),
+            #[cfg(test)]
+            BackendData::HeadlessTest => false,
         };
         if imported {
             let _ = notifier.successful::<Self>();
@@ -1341,18 +1532,16 @@ impl WlrLayerShellHandler for State {
 
 impl XdgDecorationHandler for State {
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
-        // M1 has no server-side decorations. Advertising client-side makes
-        // GTK/Qt draw their own title bars instead of waiting for a compositor
-        // frame that does not exist yet.
         toplevel.with_pending_state(|state| {
-            state.decoration_mode = Some(DecorationMode::ClientSide);
+            state.decoration_mode = Some(DecorationMode::ServerSide);
         });
     }
 
     fn request_mode(&mut self, toplevel: ToplevelSurface, mode: DecorationMode) {
-        let _ = mode;
         toplevel.with_pending_state(|state| {
-            state.decoration_mode = Some(DecorationMode::ClientSide);
+            // Respect explicit CSD: integrated toolbar/tab headers keep their
+            // own controls and never receive a second compositor title bar.
+            state.decoration_mode = Some(mode);
         });
         if toplevel.is_initial_configure_sent() {
             let _ = toplevel.send_pending_configure();
@@ -1361,7 +1550,7 @@ impl XdgDecorationHandler for State {
 
     fn unset_mode(&mut self, toplevel: ToplevelSurface) {
         toplevel.with_pending_state(|state| {
-            state.decoration_mode = Some(DecorationMode::ClientSide);
+            state.decoration_mode = Some(DecorationMode::ServerSide);
         });
         if toplevel.is_initial_configure_sent() {
             toplevel.send_pending_configure();
@@ -1371,6 +1560,9 @@ impl XdgDecorationHandler for State {
 
 smithay::delegate_compositor!(State);
 smithay::delegate_data_device!(State);
+smithay::delegate_primary_selection!(State);
+smithay::delegate_data_control!(State);
+smithay::delegate_ext_data_control!(State);
 smithay::delegate_input_method_manager!(State);
 smithay::delegate_text_input_manager!(State);
 smithay::delegate_virtual_keyboard_manager!(State);

@@ -1,7 +1,7 @@
 # Yimi compositor M3：DRM/KMS 单输出后端
 
 > 2026-11-30。代码已落地，编译/测试/clippy 通过；**真实 TTY 验收仍待执行**。
-> 当前会话仍是 niri + yimi-shell，`session/yimi-compositor.desktop` 尚未添加。
+> 当前会话仍是 niri + yimi-shell。2026-12-05 核实：可选 session 已在相邻 `Yimi-Desktop/session/` 实现并安装；真实 TTY 验收仍待完成，见 [P0 基线](p0-baseline-2026-12-05.md)。
 
 ## 范围
 
@@ -73,7 +73,7 @@ yimi-compositor/src/
   盖住；硬件 cursor plane 仍是后续优化。
 - 只支持单 GPU、单输出、初始枚举；热插拔、多输出、多 GPU 后置。
 - libinput 的 suspend/resume 还没有显式调用；目前靠 `drm.active` 忽略暂停期间的输入。
-- XWayland、输入法、SSD、DRM lease、syncobj 后置。
+- XWayland、DRM lease、syncobj 后置；SSD 紧凑标题栏已于 2026-12-07 实现首版，见 [实现记录](p1-compact-titlebar-2026-12-07.md)。输入法协议接入见上文，仍需真实 TTY 验收。
 
 ## 已验证
 
@@ -95,4 +95,4 @@ yimi-compositor/src/
 3. 启动 `yimi-shell`，确认 Panel/Dock、layer-shell exclusive zone、IPC 正常。
 4. VT 切走再切回，确认画面恢复、输入恢复、无 swapchain 错误。
 5. 退出合成器后回到原 TTY，niri 会话仍可登录。
-6. 验收通过后再添加 `session/yimi-compositor.desktop`，默认 session 暂不改。
+6. 可选 session 已由相邻 `Yimi-Desktop/session/` 提供；验收后再决定默认会话策略。
