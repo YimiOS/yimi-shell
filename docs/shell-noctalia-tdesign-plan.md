@@ -54,3 +54,7 @@ Tauri 应用继续使用 TDesign React；GTK 应用继续 `yimi-appkit`。两者
   Smithay 会话里的注销改用 `loginctl terminate-session`，不再硬编码 `niri msg`。
 - 当前仍是 niri + yimi-shell；合成器在 `Yimi-shell/compositor/yimi-compositor` 按 Umbriel stacking 推进。
 - 仍需逐项验收：托盘/菜单/控制中心/Launcher 的视觉一致性和对比度。
+
+## 后续登录界面参考（2026-12-08）
+
+自研 greeter 参考 Noctalia 家族 greeter 的产品行为与体验；当前仅列低优先级计划，待合成器核心功能和日常稳定性完善后再开发。参考来源不写入 README，具体范围见 [开发路线 P5](development-roadmap.md)。

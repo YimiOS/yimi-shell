@@ -30,6 +30,10 @@ use wayland_protocols::xdg::{
     shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base},
 };
 
+#[path = "dnd_tests.rs"]
+mod dnd_tests;
+use dnd_tests::{DragClient, DragReport};
+
 struct Probe {
     compositor: Option<wl_compositor::WlCompositor>,
     shm: Option<wl_shm::WlShm>,
@@ -43,6 +47,7 @@ struct Probe {
     height: i32,
     negotiated: Arc<AtomicU32>,
     closed: bool,
+    drag: DragClient,
 }
 impl Dispatch<wl_registry::WlRegistry, ()> for Probe {
     fn event(
@@ -62,6 +67,12 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Probe {
             match interface.as_str() {
                 "wl_compositor" => s.compositor = Some(registry.bind(name, version.min(4), qh, ())),
                 "wl_shm" => s.shm = Some(registry.bind(name, 1, qh, ())),
+                "wl_seat" => s
+                    .drag
+                    .bind_seat(registry.bind(name, version.min(7), qh, ()), qh),
+                "wl_data_device_manager" => {
+                    s.drag.manager = Some(registry.bind(name, version.min(3), qh, ()))
+                }
                 "xdg_wm_base" => s.wm = Some(registry.bind(name, version.min(5), qh, ())),
                 "zxdg_decoration_manager_v1" => s.manager = Some(registry.bind(name, 1, qh, ())),
                 _ => {}
@@ -157,7 +168,14 @@ wayland_client::delegate_noop!(Probe: ignore wl_buffer::WlBuffer);
 wayland_client::delegate_noop!(Probe: ignore wl_surface::WlSurface);
 wayland_client::delegate_noop!(Probe: ignore zxdg_decoration_manager_v1::ZxdgDecorationManagerV1);
 
-fn run_probe(socket: UnixStream, client_side: bool, negotiated: Arc<AtomicU32>) {
+fn run_probe(
+    socket: UnixStream,
+    client_side: bool,
+    negotiated: Arc<AtomicU32>,
+    min: (i32, i32),
+    max: (i32, i32),
+    drag_report: Arc<DragReport>,
+) {
     let connection = Connection::from_socket(socket).unwrap();
     let mut queue = connection.new_event_queue();
     let qh = queue.handle();
@@ -175,10 +193,12 @@ fn run_probe(socket: UnixStream, client_side: bool, negotiated: Arc<AtomicU32>) 
         height: 200,
         negotiated,
         closed: false,
+        drag: DragClient::new(drag_report),
     };
     if queue.roundtrip(&mut probe).is_err() {
         return;
     }
+    probe.drag.create_device(&qh);
     let fd = rustix::fs::memfd_create(c"titlebar-test", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
     let file = File::from(fd);
     file.set_len(8 * 1024 * 1024).unwrap();
@@ -196,6 +216,8 @@ fn run_probe(socket: UnixStream, client_side: bool, negotiated: Arc<AtomicU32>) 
         .unwrap()
         .get_xdg_surface(&surface, &qh, ());
     let top = xdg.get_toplevel(&qh, ());
+    top.set_min_size(min.0, min.1);
+    top.set_max_size(max.0, max.1);
     top.set_title("统一标题栏 — Native probe".into());
     top.set_app_id("dev.yimi.DecorationProbe".into());
     let decor = probe
@@ -224,13 +246,17 @@ fn run_probe(socket: UnixStream, client_side: bool, negotiated: Arc<AtomicU32>) 
 struct Fixture {
     display: Display<State>,
     state: State,
-    socket: UnixStream,
-    client: Option<thread::JoinHandle<()>>,
+    sockets: Vec<UnixStream>,
+    clients: Vec<thread::JoinHandle<()>>,
     negotiated: Arc<AtomicU32>,
     time: u32,
+    drag_reports: Vec<Arc<DragReport>>,
 }
 impl Fixture {
     fn new(client_side: bool) -> Self {
+        Self::with_limits(client_side, (0, 0), (0, 0))
+    }
+    fn with_limits(client_side: bool, min: (i32, i32), max: (i32, i32)) -> Self {
         let display = Display::<State>::new().unwrap();
         let mut dh = display.handle();
         let output = Output::new(
@@ -269,14 +295,18 @@ impl Fixture {
             .unwrap();
         let negotiated = Arc::new(AtomicU32::new(0));
         let shared = negotiated.clone();
-        let thread = thread::spawn(move || run_probe(client, client_side, shared));
+        let report = Arc::new(DragReport::default());
+        let report_client = report.clone();
+        let thread =
+            thread::spawn(move || run_probe(client, client_side, shared, min, max, report_client));
         let mut fixture = Self {
             display,
             state,
-            socket,
-            client: Some(thread),
+            sockets: vec![socket],
+            clients: vec![thread],
             negotiated,
             time: 1000,
+            drag_reports: vec![report],
         };
         fixture.pump_until(|s| {
             s.windows
@@ -285,6 +315,32 @@ impl Fixture {
         });
         fixture
     }
+    fn add_window(&mut self) -> Window {
+        let count = self.state.windows.len();
+        let (server, client) = UnixStream::pair().unwrap();
+        self.sockets.push(client.try_clone().unwrap());
+        self.display
+            .handle()
+            .insert_client(server, Arc::new(ClientState::default()))
+            .unwrap();
+        let report = Arc::new(DragReport::default());
+        self.drag_reports.push(report.clone());
+        self.clients.push(thread::spawn(move || {
+            run_probe(
+                client,
+                false,
+                Arc::new(AtomicU32::new(0)),
+                (0, 0),
+                (0, 0),
+                report,
+            )
+        }));
+        self.pump_until(|s| {
+            s.windows.len() > count && s.windows[count].window.geometry().size.w == 360
+        });
+        self.state.windows[count].window.clone()
+    }
+
     fn pump_until(&mut self, check: impl Fn(&State) -> bool) {
         let end = Instant::now() + Duration::from_secs(3);
         loop {
@@ -321,8 +377,10 @@ impl Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = self.socket.shutdown(std::net::Shutdown::Both);
-        if let Some(client) = self.client.take() {
+        for socket in &self.sockets {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
+        for client in self.clients.drain(..) {
             let _ = client.join();
         }
     }
@@ -509,4 +567,150 @@ fn top_drop_maximizes_and_restores_instead_of_making_a_top_half() {
     f.pump_until(|s| s.windows[0].window.geometry().size.w == 360);
     // The maximize transition preserves the original floating size.
     assert_eq!(w.geometry().size.h, 200);
+}
+
+#[test]
+fn spatial_focus_skips_minimized_and_other_workspaces_without_wrapping() {
+    use crate::layout::Direction;
+    let mut f = Fixture::new(false);
+    let left = f.window();
+    let right = f.add_window();
+    let hidden = f.add_window();
+    for (window, x) in [(&left, 10), (&right, 410), (&hidden, 390)] {
+        let location = (x, 120).into();
+        f.state.space.map_element(window.clone(), location, false);
+        f.state.managed_mut(window).unwrap().location = location;
+    }
+    f.state.minimize_window(&hidden);
+    f.state.focus_window(&left);
+    f.state.focus_direction(Direction::Right);
+    assert_eq!(f.state.focused.as_ref(), Some(&right));
+    assert!(f.state.managed(&hidden).unwrap().minimized);
+    assert_eq!(f.state.space.elements().last(), Some(&right));
+    f.state.focus_direction(Direction::Right);
+    assert_eq!(f.state.focused.as_ref(), Some(&right));
+    f.state.focus_direction(Direction::Left);
+    assert_eq!(f.state.focused.as_ref(), Some(&left));
+    f.state.managed_mut(&right).unwrap().workspace = 1;
+    f.state.space.unmap_elem(&right);
+    f.state.focus_direction(Direction::Right);
+    assert_eq!(f.state.focused.as_ref(), Some(&left));
+    assert_eq!(f.state.managed(&right).unwrap().workspace, 1);
+}
+
+#[test]
+fn physical_keyboard_shortcut_routes_direction_without_changing_window_mode() {
+    use smithay::backend::input::KeyState;
+    let mut f = Fixture::new(false);
+    let left = f.window();
+    let right = f.add_window();
+    for (window, x) in [(&left, 10), (&right, 410)] {
+        let location = (x, 120).into();
+        f.state.space.map_element(window.clone(), location, false);
+        f.state.managed_mut(window).unwrap().location = location;
+    }
+    f.state.focus_window(&left);
+    // evdev codes plus XKB offset: left Meta, left Alt, Right, Left.
+    for code in [133u32, 64, 114] {
+        f.state.keyboard_key(code.into(), KeyState::Pressed, f.time);
+    }
+    assert_eq!(f.state.focused.as_ref(), Some(&right));
+    f.state
+        .keyboard_key(114u32.into(), KeyState::Released, f.time + 1);
+    f.state
+        .keyboard_key(113u32.into(), KeyState::Pressed, f.time + 2);
+    assert_eq!(f.state.focused.as_ref(), Some(&left));
+    for code in [113u32, 64, 133] {
+        f.state
+            .keyboard_key(code.into(), KeyState::Released, f.time + 3);
+    }
+    assert_eq!(f.state.managed(&left).unwrap().mode, WindowMode::Normal);
+    assert_eq!(f.state.managed(&right).unwrap().mode, WindowMode::Normal);
+}
+
+#[test]
+fn committed_fixed_client_size_survives_external_resize() {
+    let mut f = Fixture::with_limits(false, (360, 200), (360, 200));
+    let w = f.window();
+    let limits = f.state.window_size_limits(&w);
+    assert_eq!(limits.min, (360, 200).into());
+    assert_eq!(limits.max, (360, 200).into());
+    let loc = f.state.space.element_location(&w).unwrap();
+    let edge: Point<f64, Logical> = (loc.x as f64 - 2., loc.y as f64 - HEIGHT as f64 - 2.).into();
+    f.state.pointer_motion(edge, f.time);
+    f.state
+        .pointer_button(BTN_LEFT, ButtonState::Pressed, f.time);
+    assert!(f.state.resizing.is_some());
+    f.state
+        .pointer_motion(edge + Point::from((-200., -150.)), f.time + 10);
+    f.state
+        .pointer_button(BTN_LEFT, ButtonState::Released, f.time + 20);
+    assert_eq!(f.state.space.element_location(&w), Some(loc));
+    assert_eq!(w.geometry().size, (360, 200).into());
+}
+
+#[test]
+fn directional_focus_works_while_input_method_owns_keyboard_grab() {
+    use smithay::{backend::input::KeyState, wayland::input_method::InputMethodKeyboardGrab};
+    let mut f = Fixture::new(false);
+    let left = f.window();
+    let right = f.add_window();
+    for (window, x) in [(&left, 10), (&right, 410)] {
+        let location = (x, 120).into();
+        f.state.space.map_element(window.clone(), location, false);
+        f.state.managed_mut(window).unwrap().location = location;
+    }
+    f.state.focus_window(&left);
+    for key in [133u32, 64] {
+        f.state.keyboard_key(key.into(), KeyState::Pressed, f.time);
+    }
+    let keyboard = f.state.seat.get_keyboard().unwrap();
+    keyboard.set_grab(
+        &mut f.state,
+        InputMethodKeyboardGrab::default(),
+        crate::input::next_serial(),
+    );
+    assert!(keyboard.is_grabbed());
+    // The arrow is intercepted before IM forwarding. The dummy grab needs no
+    // input-method protocol resource because it must never receive this key.
+    f.state
+        .keyboard_key(114u32.into(), KeyState::Pressed, f.time + 1);
+    assert_eq!(f.state.focused.as_ref(), Some(&right));
+    keyboard.unset_grab(&mut f.state);
+    for key in [114u32, 64, 133] {
+        f.state
+            .keyboard_key(key.into(), KeyState::Released, f.time + 2);
+    }
+}
+
+#[test]
+fn resize_cursor_survives_pointer_leave_and_delayed_client_updates() {
+    use smithay::{input::pointer::CursorImageStatus, input::SeatHandler};
+    let mut f = Fixture::new(false);
+    let w = f.window();
+    let loc = f.state.space.element_location(&w).unwrap();
+    let point = (
+        loc.x as f64 + w.geometry().size.w as f64 + 2.,
+        loc.y as f64 + 80.,
+    )
+        .into();
+    // Start over the client so entering compositor chrome emits a leave/default.
+    f.state
+        .pointer_motion((loc.x as f64 + 30., loc.y as f64 + 30.).into(), f.time);
+    f.state.pointer_motion(point, f.time + 1);
+    assert!(matches!(
+        f.state.cursor_status,
+        CursorImageStatus::Named(CursorIcon::EwResize)
+    ));
+    f.state
+        .pointer_button(BTN_LEFT, ButtonState::Pressed, f.time + 2);
+    let seat = f.state.seat.clone();
+    f.state
+        .cursor_image(&seat, CursorImageStatus::default_named());
+    assert!(matches!(
+        f.state.cursor_status,
+        CursorImageStatus::Named(CursorIcon::EwResize)
+    ));
+    f.state
+        .pointer_button(BTN_LEFT, ButtonState::Released, f.time + 3);
 }

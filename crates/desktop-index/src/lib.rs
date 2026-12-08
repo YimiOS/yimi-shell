@@ -613,6 +613,7 @@ pub fn launch(id: &str) -> Result<(), String> {
                 }
                 if let Some(display) = x11_display {
                     command.env("DISPLAY", display);
+                    sandbox::apply_x11_input_method(&mut command);
                 }
                 command
                     .spawn()

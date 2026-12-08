@@ -14,7 +14,7 @@ use gtk::{glib, Orientation};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use yimi_shell_core::indicators::{self, Indicators, Network, NetworkKind, Volume};
-use yimi_shell_core::tray::{TrayEvent, TrayHost, TrayItem};
+use yimi_shell_core::tray::{TrayClick, TrayEvent, TrayHost, TrayItem};
 use yimi_shell_core::Window as CompositorWindow;
 use yimi_shell_core::{log_info, log_warn, CompositorClient, Event, IconPixmap, Workspace};
 
@@ -353,48 +353,76 @@ fn render_tray(
         button.set_tooltip_text(Some(label));
         button.set_child(Some(&tray_image(item)));
 
-        // dbusmenu 优先：Clash Verge / CC Switch 这类 AppIndicator 应用
-        // 既不实现 Activate 也不实现 ContextMenu，菜单全在 `Menu` 属性指向的
-        // com.canonical.dbusmenu 对象上，必须由 Shell 自己取布局并渲染。
-        let menu_path = item.menu_path.clone();
-        let menu_service = item.service.clone();
-        let tray_menu_click = tray_menu.clone();
+        // 左键必须先走 Activate；仅 ItemIsMenu 项直接显示菜单。
+        // D-Bus 调用放到工作线程，避免未响应的应用卡住整个 Panel。
+        let click_host = host.as_ref().clone();
+        let click_item = item.clone();
+        let click_menu = tray_menu.clone();
         let panel = window.clone();
         button.connect_clicked(move |button| {
-            let (x, _) = pointer_point(button, &panel);
-            log_info!(
-                "panel: tray click {menu_service} menu={:?} x={x}",
-                menu_path
+            let (x, y) = pointer_point(button, &panel);
+            dispatch_tray_click(
+                &click_host,
+                &click_item,
+                &click_menu,
+                TrayClick::Primary,
+                x,
+                y,
             );
-            if let Some(path) = &menu_path {
-                tray_menu_click.open(&menu_service, path, x as f64);
-                return;
-            }
-            log_info!("panel: 托盘项没有 dbusmenu，跳过点击（{menu_service}）");
         });
 
-        // 右键：同样打开 dbusmenu 菜单。
-        let gesture = gtk::GestureClick::new();
-        gesture.set_button(gtk::gdk::BUTTON_SECONDARY);
-        let menu_path = item.menu_path.clone();
-        let menu_service = item.service.clone();
-        let tray_menu_menu = tray_menu.clone();
-        let panel = window.clone();
-        gesture.connect_pressed(move |gesture, _, x, y| {
-            let Some(path) = &menu_path else {
-                log_info!("panel: 托盘项没有 dbusmenu（{menu_service}）");
-                return;
-            };
-            let (x, _) = match gesture.widget() {
-                Some(widget) => point_in_window(&widget, &panel, x, y),
-                None => (0, 0),
-            };
-            tray_menu_menu.open(&menu_service, path, x as f64);
-        });
-        button.add_controller(gesture);
+        for (mouse_button, click) in [
+            (gtk::gdk::BUTTON_SECONDARY, TrayClick::Context),
+            (gtk::gdk::BUTTON_MIDDLE, TrayClick::Secondary),
+        ] {
+            let gesture = gtk::GestureClick::new();
+            gesture.set_button(mouse_button);
+            gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let host = host.as_ref().clone();
+            let item = item.clone();
+            let menu = tray_menu.clone();
+            let panel = window.clone();
+            gesture.connect_pressed(move |gesture, _, x, y| {
+                // 消费非左键序列，避免同一次点击又触发 Button::clicked。
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                let (x, y) = gesture
+                    .widget()
+                    .map(|widget| point_in_window(&widget, &panel, x, y))
+                    .unwrap_or((0, 0));
+                dispatch_tray_click(&host, &item, &menu, click, x, y);
+            });
+            button.add_controller(gesture);
+        }
 
         container.append(&button);
     }
+}
+
+/// 把阻塞的 SNI 调用与 GTK 菜单显示分开；失败的 Activate 可以回退菜单。
+fn dispatch_tray_click(
+    host: &TrayHost,
+    item: &TrayItem,
+    menu: &Rc<TrayMenu>,
+    click: TrayClick,
+    x: i32,
+    y: i32,
+) {
+    let host = host.clone();
+    let item = item.clone();
+    let service = item.service.clone();
+    let menu = menu.clone();
+    let (tx, rx) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let _ = tx.send_blocking(host.click(&item, click, x, y));
+    });
+    glib::spawn_future_local(async move {
+        match rx.recv().await {
+            Ok(Ok(Some(path))) => menu.open(&service, &path, x as f64),
+            Ok(Ok(None)) => {}
+            Ok(Err(err)) => log_warn!("panel: 托盘操作失败: {err}"),
+            Err(_) => log_warn!("panel: 托盘操作线程退出"),
+        }
+    });
 }
 
 /// Fcitx 的 StatusNotifierItem：Panel 自带输入法指示器，不重复显示。

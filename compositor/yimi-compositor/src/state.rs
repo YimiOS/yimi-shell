@@ -211,6 +211,10 @@ pub struct State {
     pub _virtual_keyboard_manager_state: VirtualKeyboardManagerState,
     /// Input method candidate/预编辑 popup surfaces, rendered above windows.
     pub ime_popups: Vec<PopupSurface>,
+    /// Client-owned drag icon is not a managed window and never receives input.
+    pub dnd_icon: Option<WlSurface>,
+    pub dnd_active: bool,
+    pub dnd_icon_offset: Point<i32, Logical>,
 
     pub focused: Option<Window>,
     pub header_cache: crate::decoration::HeaderCache,
@@ -329,6 +333,9 @@ impl State {
             _input_method_manager_state: input_method_manager_state,
             _virtual_keyboard_manager_state: virtual_keyboard_manager_state,
             ime_popups: Vec::new(),
+            dnd_icon: None,
+            dnd_active: false,
+            dnd_icon_offset: (0, 0).into(),
             focused: None,
             header_cache: crate::decoration::HeaderCache::default(),
             decoration_hover: None,
@@ -487,6 +494,8 @@ impl State {
             "inspect_windows" => Ok(serde_json::json!({
                 "pointer": [self.cursor_location.x, self.cursor_location.y],
                 "pointer_grabbed": self.seat.get_pointer().is_some_and(|p| p.is_grabbed()),
+                "drag_active": self.dnd_active,
+                "drag_icon": self.dnd_icon.is_some(),
                 "exclusive_layer": self.exclusive_keyboard_layer().is_some(),
                 "windows": self.windows.iter().map(|entry| {
                     let geometry = entry.window.geometry();
@@ -755,6 +764,80 @@ impl State {
             return;
         };
         self.focus_window(&candidates[next]);
+    }
+
+    /// Navigate only mapped, non-minimized windows on this workspace. Do not
+    /// resurrect hidden windows or replace an exclusive Shell/popup owner.
+    pub fn focus_direction(&mut self, direction: layout::Direction) {
+        if self.dnd_active
+            || self.exclusive_keyboard_layer().is_some()
+            || self.moving.is_some()
+            || self.resizing.is_some()
+            || self.seat.get_keyboard().is_some_and(|keyboard| {
+                keyboard
+                    .with_grab(|_, grab| {
+                        // An input method grab is ordinary text entry, not a modal
+                        // popup: global navigation must still work in terminals.
+                        !grab.is::<smithay::wayland::input_method::InputMethodKeyboardGrab>()
+                    })
+                    .unwrap_or(false)
+            })
+        {
+            return;
+        }
+        let candidates = self
+            .space
+            .elements()
+            .rev()
+            .filter(|window| self.visible_on_active_workspace(window))
+            .filter_map(|window| {
+                let location = self.space.element_location(window)?;
+                let area = Rectangle::new(location, window.geometry().size);
+                (area.size.w > 0 && area.size.h > 0).then(|| (window.clone(), area))
+            })
+            .collect::<Vec<_>>();
+        let Some(current) = self.focused.clone() else {
+            if let Some((window, _)) = candidates.first() {
+                self.focus_window(window);
+            }
+            return;
+        };
+        let Some((_, source)) = candidates.iter().find(|(window, _)| window == &current) else {
+            return;
+        };
+        let targets = candidates
+            .iter()
+            .filter(|(window, _)| window != &current)
+            .collect::<Vec<_>>();
+        let rectangles = targets.iter().map(|(_, rect)| *rect).collect::<Vec<_>>();
+        tracing::info!(?direction, source = ?source, candidates = ?rectangles, "directional focus requested");
+        if let Some(index) = layout::directional_index(*source, &rectangles, direction) {
+            let target = targets[index].0.clone();
+            self.focus_window(&target);
+        }
+    }
+
+    /// Read committed xdg limits, not a pending request that has not been
+    /// applied by the client yet. Limits apply to window geometry, not shadows.
+    pub fn window_size_limits(&self, window: &Window) -> layout::SizeLimits {
+        window
+            .wl_surface()
+            .map(|surface| {
+                with_states(&surface, |states| {
+                    let current = *states
+                        .cached_state
+                        .get::<smithay::wayland::shell::xdg::SurfaceCachedState>()
+                        .current();
+                    layout::SizeLimits {
+                        min: current.min_size,
+                        max: current.max_size,
+                    }
+                })
+            })
+            .unwrap_or(layout::SizeLimits {
+                min: (0, 0).into(),
+                max: (0, 0).into(),
+            })
     }
 
     pub fn set_maximized(&mut self, window: &Window, maximized: bool) {
@@ -1191,6 +1274,42 @@ impl CompositorHandler for State {
         self.request_redraw();
         self.popups.commit(surface);
 
+        with_states(surface, |states| {
+            if let Some(cursor) = states
+                .data_map
+                .get::<smithay::input::pointer::CursorImageSurfaceData>()
+            {
+                let delta = states
+                    .cached_state
+                    .get::<smithay::wayland::compositor::SurfaceAttributes>()
+                    .current()
+                    .buffer_delta
+                    .take();
+                if let Some(delta) = delta {
+                    // GTK reuses a cursor surface when changing arrow/resize
+                    // images. offset moves the image relative to the hotspot;
+                    // missing this leaves the painted arrow ~12px from clicks.
+                    cursor.lock().unwrap().hotspot -= delta;
+                }
+            }
+        });
+
+        if self.dnd_icon.as_ref() == Some(surface) {
+            // wl_surface.offset (or legacy attach x/y) shifts the drag icon
+            // relative to the pointer. Consume each committed delta once.
+            let delta = with_states(surface, |states| {
+                states
+                    .cached_state
+                    .get::<smithay::wayland::compositor::SurfaceAttributes>()
+                    .current()
+                    .buffer_delta
+                    .take()
+            });
+            if let Some(delta) = delta {
+                self.dnd_icon_offset += delta;
+            }
+        }
+
         let windows = self.space.elements().cloned().collect::<Vec<_>>();
         for window in &windows {
             if window.wl_surface().as_deref() == Some(surface) {
@@ -1363,7 +1482,16 @@ impl SeatHandler for State {
     }
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
-        self.cursor_status = image;
+        // Client cursor updates and pointer leave notifications may arrive
+        // while an interactive resize owns the pointer. Keep its edge cursor
+        // stable instead of alternating with the client's default arrow.
+        self.cursor_status = if let Some(resizing) = &self.resizing {
+            CursorImageStatus::Named(crate::decoration::resize_cursor(resizing.edges))
+        } else if let Some((_, crate::decoration::Hit::Resize(edge))) = self.decoration_hover {
+            CursorImageStatus::Named(crate::decoration::resize_cursor(edge))
+        } else {
+            image
+        };
         self.request_redraw();
     }
 
@@ -1467,7 +1595,35 @@ impl ext_data_control::DataControlHandler for State {
     }
 }
 
-impl ClientDndGrabHandler for State {}
+impl ClientDndGrabHandler for State {
+    fn started(
+        &mut self,
+        _source: Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>,
+        icon: Option<WlSurface>,
+        _seat: Seat<Self>,
+    ) {
+        self.dnd_icon = icon;
+        self.dnd_active = true;
+        self.dnd_icon_offset = (0, 0).into();
+        // This press now belongs to data transfer, not a window move/resize.
+        self.press = None;
+        self.decoration_press = None;
+        self.last_title_click = None;
+        self.update_snap_preview(None);
+        self.request_redraw();
+        tracing::info!(icon = self.dnd_icon.is_some(), "client drag started");
+    }
+
+    fn dropped(&mut self, _target: Option<WlSurface>, validated: bool, _seat: Seat<Self>) {
+        // Data transfer can complete after release; the visual icon ends now.
+        // Do not change keyboard focus/clipboard ownership while dropping.
+        self.dnd_icon = None;
+        self.dnd_active = false;
+        self.dnd_icon_offset = (0, 0).into();
+        self.request_redraw();
+        tracing::info!(validated, "client drag ended");
+    }
+}
 impl ServerDndGrabHandler for State {
     fn send(&mut self, _mime_type: String, _fd: std::os::unix::io::OwnedFd, _seat: Seat<Self>) {}
 }

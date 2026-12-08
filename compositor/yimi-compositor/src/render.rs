@@ -22,7 +22,8 @@ use smithay::{
     desktop::{layer_map_for_output, utils::send_frames_surface_tree, PopupManager, Space, Window},
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     output::Output,
-    utils::{Logical, Physical, Point, Rectangle, Scale, Size},
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    utils::{IsAlive, Logical, Physical, Point, Rectangle, Scale, Size},
     wayland::input_method::PopupSurface,
     wayland::{compositor::with_states, seat::WaylandFocus, shell::wlr_layer::Layer},
 };
@@ -81,6 +82,8 @@ pub fn render(state: &mut State) -> Result<RenderOutcome, Box<dyn std::error::Er
         cursor_location,
         cursor_theme,
         ime_popups,
+        dnd_icon,
+        dnd_icon_offset,
         ..
     } = state;
 
@@ -96,6 +99,9 @@ pub fn render(state: &mut State) -> Result<RenderOutcome, Box<dyn std::error::Er
             border_rect,
             ime_popups,
             &headers,
+            dnd_icon.as_ref(),
+            *dnd_icon_offset,
+            *cursor_location,
         ),
         BackendData::Drm(drm) => render_drm(
             drm,
@@ -109,6 +115,8 @@ pub fn render(state: &mut State) -> Result<RenderOutcome, Box<dyn std::error::Er
             cursor_theme,
             ime_popups,
             &headers,
+            dnd_icon.as_ref(),
+            *dnd_icon_offset,
         ),
     }
 }
@@ -123,6 +131,9 @@ fn render_winit(
     border_rect: Option<Rectangle<i32, Logical>>,
     ime_popups: &[PopupSurface],
     headers: &[crate::decoration::HeaderFrame],
+    dnd_icon: Option<&WlSurface>,
+    dnd_offset: Point<i32, Logical>,
+    cursor_location: Point<f64, Logical>,
 ) -> Result<RenderOutcome, Box<dyn std::error::Error>> {
     let age = winit.backend.buffer_age().unwrap_or(0);
     let border_buffers = border_rect.map(border_buffers).unwrap_or_default();
@@ -140,6 +151,11 @@ fn render_winit(
     let ime = ime_elements(renderer, ime_popups);
     let mut elements: Vec<YimiRenderElements<'_, GlesRenderer>> =
         Vec::with_capacity(space_elements.len() + solids.len() + ime.len());
+    elements.extend(
+        dnd_elements(renderer, output, dnd_icon, cursor_location, dnd_offset)
+            .into_iter()
+            .map(YimiRenderElements::Surface),
+    );
     elements.extend(ime.into_iter().map(YimiRenderElements::Surface));
     elements.extend(assemble(space_elements, &solids));
     let damage = {
@@ -194,7 +210,7 @@ fn render_winit(
     drop(framebuffer);
 
     // Even an unchanged frame must release callbacks requested by clients.
-    send_frame_callbacks(space, output, *start_time, ime_popups);
+    send_frame_callbacks(space, output, *start_time, ime_popups, dnd_icon);
     let Some(damage) = damage else {
         return Ok(RenderOutcome::Idle);
     };
@@ -217,6 +233,8 @@ fn render_drm(
     cursor_theme: &mut CursorTheme,
     ime_popups: &[PopupSurface],
     headers: &[crate::decoration::HeaderFrame],
+    dnd_icon: Option<&WlSurface>,
+    dnd_offset: Point<i32, Logical>,
 ) -> Result<RenderOutcome, Box<dyn std::error::Error>> {
     if !drm.active {
         return Ok(RenderOutcome::Idle);
@@ -255,6 +273,11 @@ fn render_drm(
         }
         None => {}
     }
+    elements.extend(
+        dnd_elements(renderer, output, dnd_icon, cursor_location, dnd_offset)
+            .into_iter()
+            .map(YimiRenderElements::Surface),
+    );
     elements.extend(ime.into_iter().map(YimiRenderElements::Surface));
     elements.extend(assemble(space_elements, &solids));
 
@@ -269,7 +292,7 @@ fn render_drm(
             .map_err(|err| std::io::Error::other(format!("DRM render failed: {err:?}")))?;
         result.is_empty
     };
-    send_frame_callbacks(space, output, *start_time, ime_popups);
+    send_frame_callbacks(space, output, *start_time, ime_popups, dnd_icon);
     if empty {
         return Ok(RenderOutcome::Idle);
     }
@@ -471,6 +494,29 @@ fn assemble<'a>(
     elements
 }
 
+/// A drag icon follows the pointer but never participates in hit testing.
+/// Render its full subsurface tree using the same logical/output scale as windows.
+pub(crate) fn dnd_elements(
+    renderer: &mut GlesRenderer,
+    output: &Output,
+    icon: Option<&WlSurface>,
+    pointer: Point<f64, Logical>,
+    offset: Point<i32, Logical>,
+) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
+    let Some(icon) = icon.filter(|icon| icon.alive()) else {
+        return Vec::new();
+    };
+    let scale = Scale::from(output.current_scale().fractional_scale());
+    render_elements_from_surface_tree(
+        renderer,
+        icon,
+        (pointer + offset.to_f64()).to_physical_precise_round(scale),
+        scale,
+        1.0,
+        Kind::Unspecified,
+    )
+}
+
 /// Render the input method candidate/preedit popup above application windows.
 /// fcitx5 uses `zwp_input_popup_surface_v2`, positioned relative to the parent
 /// window returned by `InputMethodHandler::parent_geometry`.
@@ -508,11 +554,12 @@ fn ime_elements(
     elements
 }
 
-fn send_frame_callbacks(
+pub(crate) fn send_frame_callbacks(
     space: &Space<Window>,
     output: &Output,
     start_time: Instant,
     ime_popups: &[PopupSurface],
+    dnd_icon: Option<&WlSurface>,
 ) {
     let time = start_time.elapsed();
     for window in space.elements().cloned().collect::<Vec<_>>() {
@@ -520,6 +567,9 @@ fn send_frame_callbacks(
     }
     for layer in layer_map_for_output(output).layers() {
         layer.send_frame(output, time, None, |_, _| Some(output.clone()));
+    }
+    if let Some(icon) = dnd_icon {
+        send_frames_surface_tree(icon, output, time, None, |_, _| Some(output.clone()));
     }
     for popup in ime_popups {
         send_frames_surface_tree(popup.wl_surface(), output, time, None, |_, _| {
@@ -613,6 +663,8 @@ pub fn capture(state: &mut State) -> Result<std::path::PathBuf, Box<dyn std::err
         cursor_location,
         cursor_theme,
         ime_popups,
+        dnd_icon,
+        dnd_icon_offset,
         ..
     } = state;
     let renderer = match backend_data {
@@ -639,6 +691,17 @@ pub fn capture(state: &mut State) -> Result<std::path::PathBuf, Box<dyn std::err
         Some(CursorElement::Default(element)) => elements.push(YimiRenderElements::Arrow(element)),
         None => {}
     }
+    elements.extend(
+        dnd_elements(
+            renderer,
+            output,
+            dnd_icon.as_ref(),
+            *cursor_location,
+            *dnd_icon_offset,
+        )
+        .into_iter()
+        .map(YimiRenderElements::Surface),
+    );
     elements.extend(
         ime_elements(renderer, ime_popups)
             .into_iter()

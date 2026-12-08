@@ -185,7 +185,7 @@ fn fetch_item(conn: &Connection, registration: &Registration) -> zbus::Result<Tr
     let menu_path: Option<String> = proxy
         .get_property::<OwnedObjectPath>("Menu")
         .ok()
-        .filter(|path| !path.as_str().is_empty())
+        .filter(|path| path.as_str() != "/" && !path.as_str().is_empty())
         .map(|path| path.to_string());
     let item_is_menu: bool = proxy.get_property("ItemIsMenu").unwrap_or(false);
     let pixmaps: Vec<(i32, i32, Vec<u8>)> = proxy.get_property("IconPixmap").unwrap_or_default();
@@ -278,7 +278,16 @@ impl HostInterface {
     ) -> zbus::Result<()>;
 }
 
+/// SNI 的三种点击语义，独立于 GTK 的鼠标事件。
+#[derive(Debug, Clone, Copy)]
+pub enum TrayClick {
+    Primary,
+    Context,
+    Secondary,
+}
+
 /// 已启动的托盘 host。Drop 时总线名随连接释放。
+#[derive(Clone)]
 pub struct TrayHost {
     shared: Arc<Shared>,
     events: async_channel::Receiver<TrayEvent>,
@@ -355,6 +364,37 @@ impl TrayHost {
             .lock()
             .map(|cache| cache.clone())
             .unwrap_or_default()
+    }
+
+    /// 返回 Some(path) 时由 UI 渲染 dbusmenu；None 表示已交给应用。
+    /// Menu 属性的存在不代表左键应打开菜单，必须尊重 ItemIsMenu。
+    pub fn click(
+        &self,
+        item: &TrayItem,
+        click: TrayClick,
+        x: i32,
+        y: i32,
+    ) -> Result<Option<String>> {
+        match click {
+            TrayClick::Primary if !item.item_is_menu => {
+                match self.activate(&item.service, x, y) {
+                    Ok(()) => Ok(None),
+                    // 部分 AppIndicator 没有实现 Activate，保留菜单作为入口。
+                    Err(err) => match &item.menu_path {
+                        Some(path) => {
+                            crate::log_warn!("tray: Activate 失败，回退菜单: {err}");
+                            Ok(Some(path.clone()))
+                        }
+                        None => Err(err),
+                    },
+                }
+            }
+            TrayClick::Primary | TrayClick::Context => match &item.menu_path {
+                Some(path) => Ok(Some(path.clone())),
+                None => self.context_menu(&item.service, x, y).map(|()| None),
+            },
+            TrayClick::Secondary => self.secondary_activate(&item.service, x, y).map(|()| None),
+        }
     }
 
     pub fn activate(&self, service: &str, x: i32, y: i32) -> Result<()> {
@@ -484,6 +524,100 @@ fn spawn_name_monitor(shared: Arc<Shared>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Clone)]
+    struct Probe {
+        calls: Arc<Mutex<Vec<(String, i32, i32)>>>,
+        fail_activate: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    #[zbus::interface(name = "org.kde.StatusNotifierItem")]
+    impl Probe {
+        fn activate(&self, x: i32, y: i32) -> zbus::fdo::Result<()> {
+            self.calls.lock().unwrap().push(("activate".into(), x, y));
+            if self
+                .fail_activate
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                return Err(zbus::fdo::Error::UnknownMethod(
+                    "Activate unavailable".into(),
+                ));
+            }
+            Ok(())
+        }
+        fn context_menu(&self, x: i32, y: i32) {
+            self.calls.lock().unwrap().push(("context".into(), x, y));
+        }
+        fn secondary_activate(&self, x: i32, y: i32) {
+            self.calls.lock().unwrap().push(("secondary".into(), x, y));
+        }
+        #[zbus(property)]
+        fn menu(&self) -> OwnedObjectPath {
+            OwnedObjectPath::try_from("/Menu").unwrap()
+        }
+        #[zbus(property)]
+        fn item_is_menu(&self) -> bool {
+            false
+        }
+    }
+
+    /// 必须在 dbus-run-session 下显式执行，不能接管用户的真实 watcher。
+    #[test]
+    #[ignore = "requires an isolated session bus (dbus-run-session)"]
+    fn tray_click_protocol() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let fail_activate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let conn = zbus::blocking::connection::Builder::session()
+            .unwrap()
+            .name("dev.yimi.TrayProbe")
+            .unwrap()
+            .serve_at(
+                "/Probe",
+                Probe {
+                    calls: calls.clone(),
+                    fail_activate: fail_activate.clone(),
+                },
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+        let host = TrayHost::start().unwrap();
+        // 使用 AppIndicator 的自定义 object path 注册，验证调用没有发往默认路径。
+        let watcher = Proxy::new(&conn, WATCHER_NAME, WATCHER_PATH, WATCHER_NAME).unwrap();
+        watcher
+            .call_method("RegisterStatusNotifierItem", &("/Probe",))
+            .unwrap();
+        host.shared.refresh_all();
+        let mut item = host.items().into_iter().next().unwrap();
+        assert_eq!(item.menu_path.as_deref(), Some("/Menu"));
+        assert!(!item.item_is_menu);
+        assert_eq!(host.click(&item, TrayClick::Primary, 31, 17).unwrap(), None);
+        assert_eq!(*calls.lock().unwrap(), vec![("activate".into(), 31, 17)]);
+        assert_eq!(
+            host.click(&item, TrayClick::Context, 32, 18).unwrap(),
+            Some("/Menu".into())
+        );
+        assert_eq!(calls.lock().unwrap().len(), 1); // 菜单由 Shell 渲染，不调用 Activate。
+        item.item_is_menu = true;
+        assert_eq!(
+            host.click(&item, TrayClick::Primary, 33, 19).unwrap(),
+            Some("/Menu".into())
+        );
+        assert_eq!(calls.lock().unwrap().len(), 1);
+        item.item_is_menu = false;
+        fail_activate.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            host.click(&item, TrayClick::Primary, 34, 20).unwrap(),
+            Some("/Menu".into())
+        );
+        item.menu_path = None;
+        assert!(host.click(&item, TrayClick::Primary, 35, 21).is_err());
+        host.click(&item, TrayClick::Context, 36, 22).unwrap();
+        host.click(&item, TrayClick::Secondary, 37, 23).unwrap();
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls[3], ("context".into(), 36, 22));
+        assert_eq!(calls[4], ("secondary".into(), 37, 23));
+    }
 
     #[test]
     fn object_path_registration_uses_sender() {

@@ -32,7 +32,7 @@
 - 无遮挡时窗口在中心；
 - 完全盖住已有可见窗口时才偏移；
 - 偏移后仍被输出边界夹紧。
-- 已接 xdg-shell `resize_request`：拖动窗口边缘/角落可实时 configure 新尺寸，最小 64x64。
+- 已接 xdg-shell `resize_request`：拖动窗口边缘/角落可实时 configure 新尺寸，尊重客户端已提交 min/max，未声明最小值时回退 64x64。
 - 拖动释放吸附更新为 8 个逻辑像素贴边触发：左/右半屏、顶部最大化；取消底部和四角拖动吸附。目标区域使用 layer-shell 的 usable area。
 - 已接 **Super+左键拖动移动**、**Super+右键拖动缩放**；不依赖客户端 CSD，也不会把按键转发给客户端。
 - 已接 xdg-shell `parent()` 对话框居中；父窗口不存在时退回 stacking 放置。
@@ -53,7 +53,7 @@
 1. ~~边缘拖动吸附~~（左右半屏、顶部最大化）；四分之一屏保留键盘快捷键。
 2. ~~无边框拖动（Super+拖动）~~；协商式标题栏/装饰已有首版，见 [紧凑标题栏记录](p1-compact-titlebar-2026-12-07.md)。
 3. ~~交互式 resize~~；~~对话框相对父窗口居中~~。
-4. 方向焦点按几何位置排序。
+4. ~~方向焦点按几何位置排序~~：`Super+Alt+←/→/↑/↓`，2026-12-08 实现，见 [方向焦点记录](p2-directional-focus-2026-12-08.md)。
 5. 接 `yimi-shell` 的 `CompositorClient`，再做 DRM/TTY 与独立 session。
 
 ## 约束

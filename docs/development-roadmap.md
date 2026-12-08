@@ -19,7 +19,7 @@ P0 已建立基线，检查结果与已知失败见 [p0-baseline-2026-12-05.md](
 - Shell 使用 Rust + GTK4 + layer-shell；产品行为参考 Noctalia Shell，视觉采用 TDesign 风格。
 - 合成器使用 Smithay，只参考 Umbriel stacking 行为，普通窗口默认浮动。
 - UI 通过 `shell-core::CompositorClient` 操作窗口与工作区，保持 niri 和 Smithay 两个适配器可用。
-- 当前文档记录的运行基线为 niri + yimi-shell；实际部署及真实 TTY 验收结果需重新核实。
+- 当前用户已安装并使用 Yimi Compositor 独立会话；niri 适配与其他回退会话保留，硬件验收逐项记录。
 - AppImage 安装时默认关闭 Yimi 应用沙箱；这是待核实实现的产品约定。
 - 本路线不包含切换默认会话或安装系统级组件；需要这些操作时单独处理。
 
@@ -67,7 +67,7 @@ P0 已建立基线，检查结果与已知失败见 [p0-baseline-2026-12-05.md](
 根据 P1/P2 结果调整内部顺序：
 
 - 核实并补齐剪贴板、主选区、拖放和必要的 Wayland 协议能力。
-- 验证 GTK、Qt、Electron 和实际常用 AppImage 的启动、弹窗与输入行为。
+- 验证 GTK、Qt、Tauri、Electron 和实际常用 AppImage 的启动、弹窗与输入行为。
 - 接入 XWayland，处理 X11 应用的窗口身份、焦点与缩放。
 - 完善窗口装饰策略、尺寸约束、方向焦点与键盘操作。
 - 支持多输出、热插拔、缩放与工作区归属，再推进多 GPU。
@@ -83,6 +83,15 @@ P0 已建立基线，检查结果与已知失败见 [p0-baseline-2026-12-05.md](
 - 系统默认字体评估 Google Noto：界面西文优先评估 Noto Sans、简体中文评估 Noto Sans CJK SC，等宽与 emoji 分别评估 Noto Sans Mono、Noto Color Emoji。统一 fontconfig、GTK、Qt 与 Web 界面的回退规则，验证中英文混排、字重、HiDPI 与安装包体积；保留用户字体设置。Noto 使用 Open Font License，可随系统分发，需保留许可证与版权声明。来源：[Noto 使用说明](https://notofonts.github.io/noto-docs/website/use/)、[Noto CJK](https://github.com/notofonts/noto-cjk)。此项先列入计划，当前优先修复交互问题。
 - 依据测量优化空闲唤醒、IPC 请求、渲染损伤与启动开销；硬件光标等优化以实际收益为依据。
 
+## P5：自研登录界面（低优先级，暂不开发）
+
+2026-12-08 用户确定：后续登录界面由 Yimi 自研，产品行为与体验参考 Noctalia 家族 greeter。优先级排在合成器核心功能、单屏稳定性、常用应用兼容性及日常体验之后；本轮仅列计划，不替换当前登录管理器。
+
+- 先规划用户选择、密码输入、登录失败反馈、会话选择、键盘布局、显示缩放和电源操作。
+- 开发前明确认证与会话启动的责任边界，选择可维护的登录管理器/认证后端接入方式，保留现有登录与回退入口。
+- 与桌面统一字体、壁纸和视觉 token，验证中文、键盘导航与多显示器登录场景。
+- Noctalia 及其他参考项目的记录统一留在开发/设计文档，不写入 README；greeter 计划同样只保留在本路线和内部设计文档中。
+
 ## 交付方式
 
 - 每轮选择一个可独立验收的问题，完成实现、相关检查和文档更新，再推进下一项。
@@ -95,3 +104,13 @@ P0 已建立基线，检查结果与已知失败见 [p0-baseline-2026-12-05.md](
 2026-12-07：加入内置简单壁纸、显式桌面截图和装饰诊断接口、旧安装备份清理工具。实际按钮问题仍待现场诊断，详见 [壁纸与桌面诊断](p1-wallpaper-and-desktop-diagnostics-2026-12-07.md)。
 
 2026-12-07：补齐 GTK3/GTK4 客户端标题栏统一样式，实际终端和设置窗口截图已验收。当前用户主题已安装，旧应用重新打开后生效，见 [GTK 标题栏](p1-unified-gtk-titlebars-2026-12-07.md)。
+
+2026-12-08：实现 `Super+Alt+方向键` 按窗口几何位置切换焦点，保留最大化、工作区移动及分屏快捷键。greeter 列入低优先级 P5；参考来源仅保留开发文档。验证见 [方向焦点记录](p2-directional-focus-2026-12-08.md)。
+
+2026-12-08：补齐交互式缩放的客户端 min/max 约束；针对 CC Switch / GitHub Desktop 的 X11 子进程继承 Wayland 输入模块导致的崩溃修复应用启动器，QQ Music 同批隔离启动通过。构建待统一安装，见 [尺寸约束和应用兼容记录](p2-resize-limits-and-app-startup-2026-12-08.md)。
+
+2026-12-08：补齐客户端拖放图标渲染、偏移与帧回调，真实双客户端验证文件 URI 传递和异常清理，待统一安装进行应用现场验收，见 [文件拖放记录](p3-file-drag-and-drop-2026-12-08.md)。
+
+2026-12-08：修复 Dock 同应用多窗口失焦/最小化后错误选择最早窗口的问题，保留最近选中窗口用于恢复。原终端特定的交互异常仍待定位，见 [Dock 恢复记录](p1-dock-window-restore-2026-12-08.md)。
+
+2026-12-08 验收反馈：修复 GTK 光标表面 offset 未更新热点造成视觉点击错位、缩放光标重置、QQ Music Auto-X11 环境遗漏和输入法抓取阻止方向导航；Dock 增加右键新建窗口。QQ Music 当前会话已打开，其余待新版现场复测，见 [验收反馈修订](p2-acceptance-followups-2026-12-08.md)。

@@ -547,6 +547,29 @@ fn add_optional_mounts(cmd: &mut Command) {
     }
 }
 
+/// The session's GTK Wayland IM context calls GDK Wayland APIs. Loading it
+/// into an X11 GTK process aborts some Tauri/Electron AppImages before mapping.
+/// XIM uses the existing XMODIFIERS/fcitx X11 frontend instead; explicit fcitx,
+/// ibus or other user choices are preserved. Never change the parent session.
+pub(crate) fn x11_gtk_input_method(inherited: Option<&str>) -> Option<&str> {
+    match inherited {
+        Some("wayland") => Some("xim"),
+        other => other,
+    }
+}
+
+pub(crate) fn apply_x11_input_method(command: &mut Command) {
+    // Auto policy selected XWayland too: override the parent's Wayland-only
+    // GTK backend. Old Electron GTK builds cannot open DISPLAY otherwise.
+    command
+        .env("GDK_BACKEND", "x11")
+        .env("YIMI_GDK_BACKEND", "x11");
+    let inherited = env::var("GTK_IM_MODULE").ok();
+    if let Some(value) = x11_gtk_input_method(inherited.as_deref()) {
+        command.env("GTK_IM_MODULE", value);
+    }
+}
+
 /// Only bundles that ship their own old `libwayland-client` need the host
 /// library preloaded. Plain `.iapp` bundles keep their own environment.
 pub(crate) fn wayland_preload(dir: &Path) -> Option<&'static str> {
@@ -813,6 +836,17 @@ pub(crate) fn launch(
     add_permission_mounts(&mut command, app_id, dir);
     if let Some(display) = x11_display {
         add_x11_mount(&mut command, display);
+        command
+            .arg("--setenv")
+            .arg("GDK_BACKEND")
+            .arg("x11")
+            .arg("--setenv")
+            .arg("YIMI_GDK_BACKEND")
+            .arg("x11");
+        let inherited = env::var("GTK_IM_MODULE").ok();
+        if let Some(value) = x11_gtk_input_method(inherited.as_deref()) {
+            command.arg("--setenv").arg("GTK_IM_MODULE").arg(value);
+        }
     }
     add_runtime_mount(&mut command);
     add_optional_mounts(&mut command);
@@ -1142,6 +1176,33 @@ mod tests {
             env::remove_var("YIMI_SANDBOX_DIR");
         }
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolved_x11_backend_overrides_wayland_session_for_auto_bundles() {
+        let mut command = Command::new("probe");
+        command.env("GDK_BACKEND", "wayland");
+        apply_x11_input_method(&mut command);
+        let values = command
+            .get_envs()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(
+            values.get(std::ffi::OsStr::new("GDK_BACKEND")),
+            Some(&Some(std::ffi::OsStr::new("x11")))
+        );
+        assert_eq!(
+            values.get(std::ffi::OsStr::new("YIMI_GDK_BACKEND")),
+            Some(&Some(std::ffi::OsStr::new("x11")))
+        );
+    }
+
+    #[test]
+    fn x11_input_method_replaces_only_wayland_context() {
+        assert_eq!(x11_gtk_input_method(Some("wayland")), Some("xim"));
+        assert_eq!(x11_gtk_input_method(Some("fcitx")), Some("fcitx"));
+        assert_eq!(x11_gtk_input_method(Some("ibus")), Some("ibus"));
+        assert_eq!(x11_gtk_input_method(Some("")), Some(""));
+        assert_eq!(x11_gtk_input_method(None), None);
     }
 
     #[test]

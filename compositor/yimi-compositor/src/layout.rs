@@ -179,6 +179,36 @@ pub fn snap_geometry(area: Rectangle<i32, Logical>, region: SnapRegion) -> Recta
     Rectangle::new(loc, Size::from(size))
 }
 
+/// xdg-shell uses zero to mean an unconstrained axis. Keep explicit client
+/// minima, including values below our fallback; invalid maxima never lower it.
+#[derive(Debug, Clone, Copy)]
+pub struct SizeLimits {
+    pub min: Size<i32, Logical>,
+    pub max: Size<i32, Logical>,
+}
+
+impl SizeLimits {
+    pub fn clamp(self, size: Size<i32, Logical>) -> Size<i32, Logical> {
+        let axis = |value: i32, min: i32, max: i32| {
+            let min = if min > 0 {
+                min
+            } else if max > 0 {
+                // An explicit small maximum also bounds the fallback minimum.
+                max.min(64)
+            } else {
+                64
+            };
+            let max = if max > 0 { max.max(min) } else { i32::MAX };
+            value.clamp(min, max)
+        };
+        (
+            axis(size.w, self.min.w, self.max.w),
+            axis(size.h, self.min.h, self.max.h),
+        )
+            .into()
+    }
+}
+
 /// Interactive resize geometry for a floating window.
 ///
 /// `edges` are booleans for left/right/top/bottom; the caller passes the
@@ -191,7 +221,7 @@ pub fn resize_geometry(
     right: bool,
     top: bool,
     bottom: bool,
-    min: Size<i32, Logical>,
+    limits: SizeLimits,
 ) -> (Point<i32, Logical>, Size<i32, Logical>) {
     let dx = delta.x.round() as i32;
     let dy = delta.y.round() as i32;
@@ -216,8 +246,9 @@ pub fn resize_geometry(
         h += dy;
     }
 
-    w = w.max(min.w.max(1));
-    h = h.max(min.h.max(1));
+    let size = limits.clamp((w.max(0), h.max(0)).into());
+    w = size.w;
+    h = size.h;
 
     // Keep the edge opposite the drag anchored when clamping.
     if left {
@@ -228,6 +259,73 @@ pub fn resize_geometry(
     }
 
     (Point::from((x, y)), Size::from((w, h)))
+}
+
+/// Geometric navigation is independent from focus history and stacking order.
+#[derive(Debug, Clone, Copy)]
+pub enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// Select a visible window in the requested center half-plane. Prefer windows
+/// whose perpendicular spans overlap (the same row/column), then nearest edge,
+/// then perpendicular center distance. Input order breaks ties, allowing the
+/// caller to prefer the topmost window without exposing window ids here.
+/// No candidate means no wrap and no unexpected focus on another workspace.
+pub fn directional_index(
+    source: Rectangle<i32, Logical>,
+    candidates: &[Rectangle<i32, Logical>],
+    direction: Direction,
+) -> Option<usize> {
+    let axes = |rect: Rectangle<i32, Logical>| {
+        let (primary, cross, length, cross_length) = match direction {
+            Direction::Left | Direction::Right => {
+                (rect.loc.x, rect.loc.y, rect.size.w, rect.size.h)
+            }
+            Direction::Up | Direction::Down => (rect.loc.y, rect.loc.x, rect.size.h, rect.size.w),
+        };
+        (
+            f64::from(primary),
+            f64::from(cross),
+            f64::from(length),
+            f64::from(cross_length),
+        )
+    };
+    let (p, c, len, cross_len) = axes(source);
+    let center = p + len / 2.;
+    let cross_center = c + cross_len / 2.;
+    let sign = match direction {
+        Direction::Left | Direction::Up => -1.,
+        Direction::Right | Direction::Down => 1.,
+    };
+    candidates
+        .iter()
+        .enumerate()
+        .filter_map(|(index, rect)| {
+            let (other_p, other_c, other_len, other_cross_len) = axes(*rect);
+            let forward = sign * (other_p + other_len / 2. - center);
+            if forward <= 0. || rect.size.w <= 0 || rect.size.h <= 0 {
+                return None;
+            }
+            let aligned = other_c < c + cross_len && other_c + other_cross_len > c;
+            let gap = if sign > 0. {
+                other_p - (p + len)
+            } else {
+                p - (other_p + other_len)
+            }
+            .max(0.);
+            let cross_distance = (other_c + other_cross_len / 2. - cross_center).abs();
+            Some((index, (!aligned, gap, cross_distance, forward)))
+        })
+        .min_by(|a, b| {
+            a.1.partial_cmp(&b.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.cmp(&b.0))
+        })
+        .map(|(index, _)| index)
 }
 
 /// Next index in a focus ring. `current` is `None` when a layer surface (or
@@ -252,6 +350,49 @@ mod tests {
 
     fn output() -> Rectangle<i32, Logical> {
         Rectangle::new((0, 0).into(), (1280, 800).into())
+    }
+
+    #[test]
+    fn directional_focus_prefers_same_row_over_near_diagonal() {
+        let source = Rectangle::new((100, 100).into(), (100, 100).into());
+        let candidates = [
+            Rectangle::new((220, 0).into(), (100, 80).into()),
+            Rectangle::new((400, 130).into(), (100, 100).into()),
+            Rectangle::new((-100, 120).into(), (100, 100).into()),
+        ];
+        assert_eq!(
+            directional_index(source, &candidates, Direction::Right),
+            Some(1)
+        );
+        assert_eq!(
+            directional_index(source, &candidates, Direction::Left),
+            Some(2)
+        );
+        assert_eq!(
+            directional_index(source, &candidates, Direction::Down),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn directional_focus_handles_overlap_ties_and_no_wrap() {
+        let source = Rectangle::new((100, 100).into(), (100, 100).into());
+        let overlapping = Rectangle::new((130, 110).into(), (100, 100).into());
+        assert_eq!(directional_index(source, &[source], Direction::Right), None);
+        assert_eq!(
+            directional_index(source, &[overlapping, overlapping], Direction::Right),
+            Some(0)
+        );
+        assert_eq!(
+            directional_index(source, &[overlapping], Direction::Left),
+            None
+        );
+        assert_eq!(directional_index(source, &[], Direction::Up), None);
+        let above = Rectangle::new((110, -100).into(), (100, 100).into());
+        assert_eq!(directional_index(source, &[above], Direction::Up), Some(0));
+        assert_eq!(directional_index(source, &[above], Direction::Down), None);
+        let empty = Rectangle::new((300, 100).into(), (0, 100).into());
+        assert_eq!(directional_index(source, &[empty], Direction::Right), None);
     }
 
     #[test]
@@ -319,6 +460,62 @@ mod tests {
     }
 
     #[test]
+    fn resize_honors_client_limits_and_keeps_opposite_edges_anchored() {
+        let initial = Rectangle::new((100, 80).into(), (400, 300).into());
+        let limits = SizeLimits {
+            min: (200, 150).into(),
+            max: (500, 350).into(),
+        };
+        let (location, size) = resize_geometry(
+            initial,
+            (-800., -800.).into(),
+            true,
+            false,
+            true,
+            false,
+            limits,
+        );
+        assert_eq!(size, (500, 350).into());
+        assert_eq!(location, (0, 30).into());
+        let (location, size) = resize_geometry(
+            initial,
+            (800., 800.).into(),
+            true,
+            false,
+            true,
+            false,
+            limits,
+        );
+        assert_eq!(size, (200, 150).into());
+        assert_eq!(location, (300, 230).into());
+    }
+
+    #[test]
+    fn size_limits_support_fixed_dimensions_and_unbounded_axes() {
+        let fixed = SizeLimits {
+            min: (40, 30).into(),
+            max: (40, 30).into(),
+        };
+        assert_eq!(fixed.clamp((2000, 2000).into()), (40, 30).into());
+        let one_axis = SizeLimits {
+            min: (0, 120).into(),
+            max: (0, 300).into(),
+        };
+        assert_eq!(one_axis.clamp((2000, 800).into()), (2000, 300).into());
+        assert_eq!(one_axis.clamp((0, 1).into()), (64, 120).into());
+        let small_max = SizeLimits {
+            min: (0, 0).into(),
+            max: (32, 24).into(),
+        };
+        assert_eq!(small_max.clamp((200, 200).into()), (32, 24).into());
+        let inconsistent = SizeLimits {
+            min: (200, 120).into(),
+            max: (100, 60).into(),
+        };
+        assert_eq!(inconsistent.clamp((150, 80).into()), (200, 120).into());
+    }
+
+    #[test]
     fn resize_right_and_bottom_grows() {
         let initial = Rectangle::new((100, 100).into(), (400, 300).into());
         let (loc, size) = resize_geometry(
@@ -328,7 +525,10 @@ mod tests {
             true,
             false,
             true,
-            (64, 64).into(),
+            SizeLimits {
+                min: (64, 64).into(),
+                max: (0, 0).into(),
+            },
         );
         assert_eq!(loc, (100, 100).into());
         assert_eq!(size, (450, 325).into());
@@ -344,7 +544,10 @@ mod tests {
             false,
             false,
             false,
-            (64, 64).into(),
+            SizeLimits {
+                min: (64, 64).into(),
+                max: (0, 0).into(),
+            },
         );
         assert_eq!(loc, (150, 100).into());
         assert_eq!(size, (350, 300).into());
@@ -361,7 +564,10 @@ mod tests {
             false,
             true,
             false,
-            (64, 64).into(),
+            SizeLimits {
+                min: (64, 64).into(),
+                max: (0, 0).into(),
+            },
         );
         assert_eq!(size, (64, 64).into());
         assert_eq!(loc, (136, 136).into());

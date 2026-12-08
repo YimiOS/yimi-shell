@@ -99,15 +99,22 @@ impl State {
     }
 
     fn on_keyboard<B: InputBackend>(&mut self, event: B::KeyboardKeyEvent) {
+        self.keyboard_key(event.key_code(), event.state(), event.time_msec());
+    }
+
+    /// Shared physical-backend keyboard entry, also used by protocol tests.
+    /// Virtual keyboards intentionally bypass this shortcut filter in Smithay.
+    pub(crate) fn keyboard_key(
+        &mut self,
+        keycode: smithay::input::keyboard::Keycode,
+        key_state: KeyState,
+        time: u32,
+    ) {
         let keyboard = match self.seat.get_keyboard() {
             Some(keyboard) => keyboard.clone(),
             None => return,
         };
         let serial = next_serial();
-        let keycode = event.key_code();
-        let key_state = event.state();
-        let time = event.time_msec();
-
         let _ = keyboard.input(
             self,
             keycode,
@@ -121,6 +128,22 @@ impl State {
 
                 let symbol = keysym.modified_sym();
                 let shift = modifiers.shift;
+
+                // Keep Super+Up/Down window-state controls, Ctrl snapping,
+                // and Shift workspace moves intact: spatial focus uses Alt.
+                if modifiers.logo && modifiers.alt && !modifiers.ctrl && !shift {
+                    let direction = match symbol {
+                        Keysym::Left => Some(crate::layout::Direction::Left),
+                        Keysym::Right => Some(crate::layout::Direction::Right),
+                        Keysym::Up => Some(crate::layout::Direction::Up),
+                        Keysym::Down => Some(crate::layout::Direction::Down),
+                        _ => None,
+                    };
+                    if let Some(direction) = direction {
+                        state.focus_direction(direction);
+                        return FilterResult::Intercept(());
+                    }
+                }
 
                 if modifiers.logo && modifiers.ctrl {
                     let region = match symbol {
@@ -310,7 +333,7 @@ impl State {
                 right,
                 top,
                 bottom,
-                Size::from((64, 64)),
+                self.window_size_limits(&resizing.window),
             );
             if let Some(toplevel) = resizing.window.toplevel() {
                 toplevel.with_pending_state(|state| {
@@ -405,6 +428,11 @@ impl State {
                 time,
             },
         );
+        // Leaving a client resets its cursor in Smithay. Apply compositor
+        // chrome *after* that notification so it cannot erase a resize cursor.
+        if over_decoration {
+            self.update_decoration_hover(location);
+        }
         pointer.frame(self);
     }
 

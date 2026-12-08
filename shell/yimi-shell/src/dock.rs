@@ -15,6 +15,7 @@ use gtk::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use yimi_shell_core::apps::{self, AppEntry};
 use yimi_shell_core::dock as store;
+use yimi_shell_core::Window as CompositorWindow;
 use yimi_shell_core::{log_info, log_warn, spawn_process, CompositorClient, Event};
 
 use crate::dock_menu::{DockAction, DockMenu};
@@ -145,7 +146,7 @@ pub fn build(app: &gtk::Application, client: Arc<dyn CompositorClient>) -> gtk::
         log_warn!("dock: 读取固定项失败: {err}");
         Vec::new()
     });
-    let running = collect_running(&client);
+    let running = collect_running(&client, &[]);
 
     let menu = DockMenu::build(Arc::clone(&client));
     let dock = Rc::new(Dock {
@@ -454,6 +455,23 @@ impl Dock {
             entries.push(("启动".to_string(), DockAction::LaunchId(id.clone())));
         }
 
+        // Launch explicitly even when an app is running. Multi-window apps
+        // create another window; single-instance apps decide how to activate.
+        if running.is_some() {
+            if let Some(builtin) = target.builtin {
+                entries.push((
+                    "新建窗口".into(),
+                    DockAction::LaunchProgram(builtin.program),
+                ));
+            } else if let Some(id) = &target.pinned_id {
+                entries.push(("新建窗口".into(), DockAction::LaunchId(id.clone())));
+            } else if let Some(app_id) = target.app_id.as_deref() {
+                if let Some(entry) = apps::find_by_app_id(app_id) {
+                    entries.push(("新建窗口".into(), DockAction::LaunchId(entry.id)));
+                }
+            }
+        }
+
         // 内置六项常驻，不提供固定/移除；只有自定义固定项和运行项参与。
         if target.builtin.is_none() {
             match &target.pinned_id {
@@ -533,7 +551,8 @@ impl Dock {
                         | Event::WindowFocusChanged(_)
                 );
                 if changed {
-                    let running = collect_running(&dock.client);
+                    let previous = dock.state.borrow().running.clone();
+                    let running = collect_running(&dock.client, &previous);
                     dock.state.borrow_mut().running = running;
                     dock.render();
                 }
@@ -542,19 +561,30 @@ impl Dock {
     }
 }
 
-fn collect_running(client: &Arc<dyn CompositorClient>) -> Vec<RunningApp> {
+fn collect_running(client: &Arc<dyn CompositorClient>, previous: &[RunningApp]) -> Vec<RunningApp> {
     let Ok(windows) = client.windows() else {
         return Vec::new();
     };
+    group_running(&windows, previous)
+}
+
+/// Keep the app's last selected window when it loses focus or is minimized.
+/// Reverting to the first catalog entry makes Dock restore an older window
+/// instead of the one the user just minimized. A focused window always wins.
+fn group_running(windows: &[CompositorWindow], previous: &[RunningApp]) -> Vec<RunningApp> {
     let mut result: Vec<RunningApp> = Vec::new();
     for window in windows {
         if window.app_id.is_empty() {
             continue;
         }
         if let Some(existing) = result.iter_mut().find(|app| app.app_id == window.app_id) {
-            if window.is_focused {
+            let remembered = previous
+                .iter()
+                .find(|app| app.app_id == window.app_id)
+                .is_some_and(|app| app.window_id == window.id);
+            if window.is_focused || (!existing.focused && remembered) {
                 existing.window_id = window.id;
-                existing.focused = true;
+                existing.focused = window.is_focused;
             }
             continue;
         }
@@ -715,6 +745,28 @@ fn screen_width() -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minimized_app_remembers_last_focused_window_instead_of_oldest() {
+        let window = |id, focused| CompositorWindow {
+            id,
+            title: "Terminal".into(),
+            app_id: "terminal".into(),
+            pid: None,
+            workspace_id: Some(1),
+            is_focused: focused,
+            is_floating: true,
+            is_urgent: false,
+        };
+        let selected = group_running(&[window(1, false), window(2, true)], &[]);
+        assert_eq!(selected[0].window_id, 2);
+        let minimized = group_running(&[window(1, false), window(2, false)], &selected);
+        assert_eq!(minimized[0].window_id, 2);
+        let changed = group_running(&[window(1, true), window(2, false)], &minimized);
+        assert_eq!(changed[0].window_id, 1);
+        let closed = group_running(&[window(1, false)], &minimized);
+        assert_eq!(closed[0].window_id, 1);
+    }
 
     #[test]
     fn pinned_id_matches_running_app_id() {
