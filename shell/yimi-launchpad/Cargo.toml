@@ -8,4 +8,4 @@ license.workspace = true
 [dependencies]
 gtk = { package = "gtk4", version = "0.11", features = ["v4_18"] }
 gtk4-layer-shell = "0.8"
-yimi-shell-core = { path = "../shell-core" }
+yimi-shell-core = { path = "../shell-core", features = ["gtk4-icons"] }

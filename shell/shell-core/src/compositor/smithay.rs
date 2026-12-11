@@ -15,8 +15,9 @@ use async_channel::{Receiver, Sender};
 use serde_json::{json, Value};
 use yimi_compositor_ipc::{
     EventMessage, OutputInfo, Request, Response, WindowInfo, WorkspaceInfo, METHOD_CLOSE_WINDOW,
-    METHOD_FOCUS_WINDOW, METHOD_FOCUS_WORKSPACE, METHOD_LIST_OUTPUTS, METHOD_LIST_WINDOWS,
-    METHOD_LIST_WORKSPACES, METHOD_SUBSCRIBE, METHOD_VERSION, VERSION,
+    METHOD_CREATE_ACTIVATION_TOKEN, METHOD_FOCUS_WINDOW, METHOD_FOCUS_WORKSPACE,
+    METHOD_LIST_OUTPUTS, METHOD_LIST_WINDOWS, METHOD_LIST_WORKSPACES, METHOD_SUBSCRIBE,
+    METHOD_VERSION, VERSION,
 };
 
 use crate::{
@@ -150,6 +151,16 @@ impl CompositorClient for SmithayClient {
     fn focus_window(&self, id: u64) -> Result<()> {
         self.call(METHOD_FOCUS_WINDOW, json!({ "id": id }))?;
         Ok(())
+    }
+
+    fn activation_token(&self) -> Result<Option<String>> {
+        let value = self.call(METHOD_CREATE_ACTIVATION_TOKEN, Value::Null)?;
+        value
+            .get("token")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .map(Some)
+            .ok_or_else(|| Error::Compositor("合成器未返回激活令牌".into()))
     }
 
     fn close_window(&self, id: u64) -> Result<()> {

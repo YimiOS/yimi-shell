@@ -5,12 +5,16 @@
 headerbar {
   min-height: 28px;
   padding: 0 6px;
+}
+/* Applications with a complete light/dark palette own their header colors.
+ * Keep shared geometry and window controls without imposing a dark surface. */
+window:not(.yimi-themed-header) headerbar {
   background-color: #252525;
   background-image: none;
   color: #e0e0e0;
   box-shadow: inset 0 -1px rgba(255, 255, 255, 0.07);
 }
-headerbar:backdrop {
+window:not(.yimi-themed-header) headerbar:backdrop {
   background-color: #1f1f1f;
   color: #8c8c8c;
 }

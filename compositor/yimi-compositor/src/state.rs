@@ -201,8 +201,12 @@ pub struct State {
     pub seat_state: SeatState<Self>,
     pub seat: Seat<Self>,
     pub xdg_shell_state: XdgShellState,
+    pub activation_state: smithay::wayland::xdg_activation::XdgActivationState,
+    pub activation_inputs: std::collections::VecDeque<crate::activation::ActivationInput>,
+    pub last_user_input: Option<Instant>,
     pub layer_shell_state: WlrLayerShellState,
     pub _xdg_decoration_state: XdgDecorationState,
+    pub kde_decoration_state: smithay::wayland::shell::kde::decoration::KdeDecorationState,
     pub _viewporter_state: ViewporterState,
     pub _output_manager_state: OutputManagerState,
     pub _output_global: GlobalId,
@@ -285,6 +289,10 @@ impl State {
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
         let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
         let xdg_decoration_state = XdgDecorationState::new::<Self>(&dh);
+        let kde_decoration_state = smithay::wayland::shell::kde::decoration::KdeDecorationState::new::<Self>(
+            &dh,
+            smithay::reexports::wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration_manager::Mode::Server,
+        );
         let viewporter_state = ViewporterState::new::<Self>(&dh);
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
         let output_global = output.create_global::<Self>(&dh);
@@ -324,8 +332,14 @@ impl State {
             seat_state,
             seat,
             xdg_shell_state,
+            activation_state: smithay::wayland::xdg_activation::XdgActivationState::new::<Self>(
+                &dh,
+            ),
+            activation_inputs: Default::default(),
+            last_user_input: None,
             layer_shell_state,
             _xdg_decoration_state: xdg_decoration_state,
+            kde_decoration_state,
             _viewporter_state: viewporter_state,
             _output_manager_state: output_manager_state,
             _output_global: output_global,
@@ -509,9 +523,18 @@ impl State {
                     })
                 }).collect::<Vec<_>>()
             })),
-            "screenshot" => crate::render::capture(self)
-                .map(|path| serde_json::json!({"path": path}))
-                .map_err(|err| err.to_string()),
+            "screenshot" => crate::render::capture(
+                self,
+                params
+                    .get("show_pointer")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
+            )
+            .map(|path| serde_json::json!({"path": path}))
+            .map_err(|err| err.to_string()),
+            yimi_compositor_ipc::METHOD_CREATE_ACTIVATION_TOKEN => self
+                .create_external_activation_token()
+                .map(|token| serde_json::json!({"token": token})),
             METHOD_VERSION => Ok(serde_json::to_value(VersionInfo {
                 version: VERSION,
                 name: "yimi-compositor".to_string(),

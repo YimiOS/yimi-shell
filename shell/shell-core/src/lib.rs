@@ -55,3 +55,17 @@ pub fn spawn_process(program: &str, args: &[&str]) -> Result<()> {
     });
     Ok(())
 }
+
+/// Spawn a child with an optional one-use Wayland activation token.
+pub fn spawn_process_with_token(program: &str, args: &[&str], token: Option<&str>) -> Result<()> {
+    let mut command = std::process::Command::new(program);
+    command.args(args);
+    if let Some(token) = token {
+        command.env("XDG_ACTIVATION_TOKEN", token);
+    }
+    let mut child = command.spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}

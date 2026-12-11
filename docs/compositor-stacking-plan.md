@@ -1,5 +1,7 @@
 # 合成器开发：只参考 Umbriel 的 stacking 布局
 
+> 当前状态与新会话接手请先读 [合成器交接](compositor-handoff.md)（2026-12-11）。本文保留早期计划/验收步骤，“当前使用 niri”等描述属于制定时背景。
+
 > 2026-11-30 决定。当前桌面仍是 **niri + yimi-shell**；合成器先开发、后接回会话。
 > 不再参考 labwc；`compositor/labwc/` 已删除。
 

@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(feature = "gtk4-icons")]
+pub mod icon;
 mod sandbox;
 
 pub use sandbox::{
@@ -35,6 +37,9 @@ pub struct AppEntry {
     pub icon: String,
     pub terminal: bool,
     pub enhanced: bool,
+    /// Explicit Wayland app_id / X11 WM_CLASS aliases, independent of icon names.
+    #[serde(default)]
+    pub window_ids: Vec<String>,
 }
 
 struct CatalogEntry {
@@ -78,6 +83,8 @@ struct BundleInfo {
     source: String,
     #[serde(default)]
     display: Option<String>,
+    #[serde(default)]
+    window_ids: Vec<String>,
 }
 
 fn application_dirs() -> Vec<PathBuf> {
@@ -203,6 +210,12 @@ fn parse_desktop_text(path: &Path, text: &str) -> Option<CatalogEntry> {
 
     Some(CatalogEntry {
         info: AppEntry {
+            window_ids: fields
+                .get("StartupWMClass")
+                .filter(|id| !id.is_empty())
+                .cloned()
+                .into_iter()
+                .collect(),
             id: format!("desktop:{desktop_id}"),
             kind: "desktop".to_string(),
             name,
@@ -245,6 +258,11 @@ fn localized_bundle_name(info: &BundleInfo, dir: &Path) -> String {
     bundle_name(info, dir)
 }
 
+/// Resolve one bundle using exactly the same metadata rules as catalog scans.
+pub fn bundle_entry(dir: &Path) -> Option<AppEntry> {
+    parse_bundle(dir).map(|entry| entry.info)
+}
+
 fn parse_bundle(dir: &Path) -> Option<CatalogEntry> {
     let extension = dir.extension().and_then(|ext| ext.to_str())?;
     let kind = match extension {
@@ -267,6 +285,13 @@ fn parse_bundle(dir: &Path) -> Option<CatalogEntry> {
     } else {
         info.exec.as_str()
     };
+    if Path::new(exec_name).is_absolute()
+        || Path::new(exec_name)
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return None;
+    }
     let exec = dir.join(exec_name);
     if !exec.is_file() {
         eprintln!(
@@ -287,6 +312,7 @@ fn parse_bundle(dir: &Path) -> Option<CatalogEntry> {
     };
     Some(CatalogEntry {
         info: AppEntry {
+            window_ids: info.window_ids.clone(),
             id: app_id.clone(),
             kind: kind.to_string(),
             name,
@@ -320,48 +346,52 @@ fn parse_bundle(dir: &Path) -> Option<CatalogEntry> {
 ///
 /// AppImage 的 `Info.toml` 里 `icon` 常写成不带扩展名的名字
 /// （例如 `github-desktop`，包内实际是 `github-desktop.png`），或者干脆为空。
-/// 这里按“原样 → 补扩展名 → 常见固定位置”的顺序找第一个存在的文件。
-fn bundle_icon(dir: &Path, icon: &str) -> String {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if icon.is_empty() {
-        for candidate in ["Resources/icon.png", ".DirIcon", "icon.png"] {
-            candidates.push(dir.join(candidate));
-        }
-    } else {
+/// 无扩展名时先补图片扩展名，再尝试原路径和固定位置；排除可执行文件。
+pub fn bundle_icon(dir: &Path, icon: &str) -> String {
+    let mut candidates = Vec::new();
+    if !icon.is_empty() {
         let raw = Path::new(icon);
         let joined = if raw.is_absolute() {
             raw.to_path_buf()
         } else {
             dir.join(raw)
         };
-        if joined.extension().is_some() {
-            candidates.push(joined.clone());
-        } else {
-            // 不带扩展名时先试图片后缀：`github-desktop` 本身可能是 185MB 的
-            // 可执行文件，不能当成图标。
-            for ext in ["png", "svg", "xpm"] {
+        if joined.extension().is_none() {
+            for ext in ["png", "svg", "xpm", "webp", "jpg", "ico"] {
                 candidates.push(joined.with_extension(ext));
             }
-            candidates.push(joined.clone());
         }
-        candidates.push(dir.join(".DirIcon"));
+        candidates.push(joined);
     }
+    for fallback in ["Resources/icon.png", ".DirIcon", "icon.png"] {
+        candidates.push(dir.join(fallback));
+    }
+    // A matching filename is insufficient: AppImages also contain same-named
+    // ELF executables. Reject binaries and corrupt resources before UI loading.
     candidates
-        .iter()
-        .find(|candidate| candidate.is_file())
-        .map(|candidate| candidate.to_string_lossy().into_owned())
-        .unwrap_or_else(|| {
-            if icon.is_empty() {
-                String::new()
-            } else {
-                let raw = Path::new(icon);
-                if raw.is_absolute() {
-                    icon.to_string()
-                } else {
-                    dir.join(raw).to_string_lossy().into_owned()
-                }
-            }
-        })
+        .into_iter()
+        .find(|path| is_icon_file(path))
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn is_icon_file(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut header = [0_u8; 4096];
+    let Ok(len) = file.read(&mut header) else {
+        return false;
+    };
+    let data = &header[..len];
+    data.starts_with(b"\x89PNG\r\n\x1a\n")
+        || data.starts_with(b"\xff\xd8\xff")
+        || data.starts_with(b"GIF8")
+        || data.starts_with(b"\x00\x00\x01\x00")
+        || (data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP"))
+        || data.starts_with(b"/* XPM */")
+        || std::str::from_utf8(data).is_ok_and(|text| text.contains("<svg"))
 }
 
 fn load_entries() -> Vec<CatalogEntry> {
@@ -529,6 +559,11 @@ pub fn list_app_usage() -> Vec<AppUsage> {
 
 /// Launch an application by canonical ID (`desktop:...`, `mapp:...`, `iapp:...`).
 pub fn launch(id: &str) -> Result<(), String> {
+    launch_with_token(id, None)
+}
+
+/// Launch with a compositor-minted XDG activation token from a recent user action.
+pub fn launch_with_token(id: &str, activation_token: Option<&str>) -> Result<(), String> {
     let entry = load_entries()
         .into_iter()
         .find(|entry| entry.info.id == id)
@@ -549,6 +584,9 @@ pub fn launch(id: &str) -> Result<(), String> {
                     .ok_or_else(|| format!("{} 没有可执行命令", entry.info.name))?;
                 let mut launcher = Command::new("/Applications/Terminal.mapp/bin/terminal");
                 launcher.args(["-e", "sh", "-lc", command.as_str()]);
+                if let Some(token) = activation_token {
+                    launcher.env("XDG_ACTIVATION_TOKEN", token);
+                }
                 if let Some(display) = &x11_display {
                     launcher.env("DISPLAY", display);
                 }
@@ -559,6 +597,9 @@ pub fn launch(id: &str) -> Result<(), String> {
                 let path = path.to_string_lossy().into_owned();
                 let mut launcher = Command::new("gio");
                 launcher.args(["launch", path.as_str()]);
+                if let Some(token) = activation_token {
+                    launcher.env("XDG_ACTIVATION_TOKEN", token);
+                }
                 if let Some(display) = &x11_display {
                     launcher.env("DISPLAY", display);
                 }
@@ -588,6 +629,7 @@ pub fn launch(id: &str) -> Result<(), String> {
                     display,
                     x11_display.as_deref(),
                     &extra_args,
+                    activation_token,
                 )?;
             } else {
                 let mut command = Command::new(&exec);
@@ -597,6 +639,9 @@ pub fn launch(id: &str) -> Result<(), String> {
                 // 当成路径去探测（例如 `--disable-gpu`），最终找到 `/`。
                 // 解包后的 bundle 没有 AppImage runtime 设置它，这里显式给出。
                 command.env("APPDIR", &dir);
+                if let Some(token) = activation_token {
+                    command.env("XDG_ACTIVATION_TOKEN", token);
+                }
                 match display {
                     BundleDisplay::Wayland => {
                         command.env("GDK_BACKEND", "wayland");
@@ -698,15 +743,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         // 没有文件时保留原路径，避免 panic。
-        assert!(bundle_icon(&dir, "app").ends_with("/app"));
+        assert!(bundle_icon(&dir, "app").is_empty());
 
         // 同名可执行文件与 png 同时存在时必须选 png，而不是可执行文件。
         std::fs::write(dir.join("app"), b"binary").unwrap();
-        std::fs::write(dir.join("app.png"), b"x").unwrap();
+        std::fs::write(dir.join("app.png"), b"\x89PNG\r\n\x1a\n").unwrap();
         assert!(bundle_icon(&dir, "app").ends_with("/app.png"));
 
         // icon 为空时退到 .DirIcon。
-        std::fs::write(dir.join(".DirIcon"), b"x").unwrap();
+        std::fs::write(dir.join(".DirIcon"), b"\x89PNG\r\n\x1a\n").unwrap();
         assert!(bundle_icon(&dir, "").ends_with("/.DirIcon"));
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -872,4 +917,204 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&base);
     }
+}
+
+/// Match a window to one canonical catalog entry. Strong identities win;
+/// ambiguous guesses are rejected instead of depending on directory scan order.
+pub fn find_window_app<'a>(entries: &'a [AppEntry], app_id: &str) -> Option<&'a AppEntry> {
+    let target = app_id.trim().to_lowercase();
+    if target.is_empty() {
+        return None;
+    }
+    let mut best = None;
+    let mut best_score = 0;
+    let mut ambiguous = false;
+    for app in entries {
+        let score = window_match_score(app, &target);
+        if score > best_score {
+            best = Some(app);
+            best_score = score;
+            ambiguous = false;
+        } else if score > 0
+            && score == best_score
+            && best.is_some_and(|best: &AppEntry| best.id != app.id)
+        {
+            ambiguous = true;
+        }
+    }
+    if ambiguous {
+        None
+    } else {
+        best
+    }
+}
+
+fn window_match_score(app: &AppEntry, target: &str) -> u8 {
+    let id = app.id.to_lowercase();
+    let tail = id.rsplit(':').next().unwrap_or_default();
+    if id == target || tail == target {
+        return 100;
+    }
+    if app
+        .window_ids
+        .iter()
+        .any(|id| id.eq_ignore_ascii_case(target))
+    {
+        return 90;
+    }
+    if let Some(short) = tail.strip_prefix("org.yimi.") {
+        if short == target || format!("dev.yimi.{short}") == target {
+            return 80;
+        }
+    }
+    if tail.strip_suffix(".desktop") == Some(target) {
+        return 70;
+    }
+    let icon = app.icon.to_lowercase();
+    let stem = Path::new(&icon)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or_default();
+    if !icon.is_empty() && (icon == target || (!matches!(stem, "icon" | "logo") && stem == target))
+    {
+        return 60;
+    }
+    let normalize = |value: &str| {
+        value
+            .chars()
+            .filter(|ch| ch.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    if !app.name.is_empty() && normalize(&app.name) == normalize(target) {
+        return 40;
+    }
+    if (icon.len() >= 3 && !Path::new(&icon).is_absolute() && target.ends_with(&format!(".{icon}")))
+        || (tail.len() >= 3 && target.ends_with(&format!(".{tail}")))
+    {
+        return 20;
+    }
+    0
+}
+
+#[cfg(test)]
+mod app_contract_tests {
+    use super::*;
+    fn app(id: &str) -> AppEntry {
+        AppEntry {
+            id: id.into(),
+            kind: "mapp".into(),
+            name: "Demo".into(),
+            comment: String::new(),
+            icon: String::new(),
+            terminal: false,
+            enhanced: false,
+            window_ids: Vec::new(),
+        }
+    }
+    #[test]
+    fn native_ids_explicit_aliases_and_ambiguity() {
+        for name in ["Terminal", "Files", "Screenshot", "Settings", "Archive"] {
+            let catalog = [app(&format!("mapp:org.yimi.{name}"))];
+            assert_eq!(
+                find_window_app(&catalog, &name.to_lowercase()),
+                Some(&catalog[0])
+            );
+            assert_eq!(
+                find_window_app(&catalog, &format!("dev.yimi.{name}")),
+                Some(&catalog[0])
+            );
+        }
+        let mut first = app("iapp:first");
+        first.window_ids = vec!["custom.window".into()];
+        let mut second = app("iapp:second");
+        second.name = "custom.window".into();
+        assert_eq!(
+            find_window_app(&[first.clone(), second.clone()], "custom.window")
+                .unwrap()
+                .id,
+            first.id
+        );
+        second.window_ids = first.window_ids.clone();
+        assert!(find_window_app(&[first, second], "custom.window").is_none());
+    }
+    #[test]
+    fn metadata_and_icon_lifecycle_share_one_contract() {
+        let root = env::temp_dir().join(format!("yimi-contract-{}", std::process::id()));
+        let bundle = root.join("Demo.mapp");
+        fs::create_dir_all(bundle.join("Resources")).unwrap();
+        fs::write(bundle.join("AppRun"), b"#!/bin/sh").unwrap();
+        fs::write(
+            bundle.join("Info.toml"),
+            r#"id = "org.yimi.Demo"
+icon = "demo"
+window_ids = ["custom.demo"]
+[names]
+default = "Demo"
+"#,
+        )
+        .unwrap();
+        fs::write(bundle.join("demo"), b"\x7fELF executable").unwrap();
+        assert!(bundle_entry(&bundle).unwrap().icon.is_empty());
+        let svg = bundle.join("demo.svg");
+        fs::write(
+            &svg,
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>"#,
+        )
+        .unwrap();
+        let entry = bundle_entry(&bundle).unwrap();
+        assert_eq!(entry.window_ids, ["custom.demo"]);
+        assert_eq!(entry.icon, svg.to_string_lossy());
+        fs::write(&svg, b"broken").unwrap();
+        fs::write(bundle.join("Resources/icon.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        assert!(bundle_entry(&bundle)
+            .unwrap()
+            .icon
+            .ends_with("Resources/icon.png"));
+        fs::remove_file(bundle.join("Resources/icon.png")).unwrap();
+        assert!(bundle_entry(&bundle).unwrap().icon.is_empty());
+        fs::write(
+            bundle.join("Info.toml"),
+            "id = \"escape\"\nexec = \"../outside\"\n",
+        )
+        .unwrap();
+        assert!(bundle_entry(&bundle).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn desktop_startup_class_is_an_explicit_window_alias() {
+        let catalog = parse_desktop_text(Path::new("/tmp/example.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Demo\nExec=demo\nStartupWMClass=ActualWindow\n").unwrap();
+        assert_eq!(catalog.info.window_ids, ["ActualWindow"]);
+        assert!(find_window_app(&[catalog.info], "actualwindow").is_some());
+    }
+}
+
+/// Version of a file-backed icon. Includes inode/ctime so atomic replacement or
+/// preserved mtimes do not leave stale textures in a long-running surface.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IconVersion {
+    path: String,
+    modified: Option<SystemTime>,
+    len: Option<u64>,
+    changed: Option<(u64, i64, i64)>,
+}
+
+pub fn icon_version(icon: &str) -> IconVersion {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::metadata(icon).ok();
+    IconVersion {
+        path: icon.to_owned(),
+        modified: metadata.as_ref().and_then(|meta| meta.modified().ok()),
+        len: metadata.as_ref().map(|meta| meta.len()),
+        changed: metadata.map(|meta| (meta.ino(), meta.ctime(), meta.ctime_nsec())),
+    }
+}
+
+pub fn icon_versions(catalog: &[AppEntry]) -> Vec<IconVersion> {
+    catalog
+        .iter()
+        .filter(|app| Path::new(&app.icon).is_absolute())
+        .map(|app| icon_version(&app.icon))
+        .collect()
 }

@@ -49,6 +49,7 @@ struct Launchpad {
     state: RefCell<State>,
     client: Arc<dyn CompositorClient>,
     dots_by_app: RefCell<Vec<(gtk::Box, String)>>,
+    catalog_signature: RefCell<Vec<apps::IconVersion>>,
 }
 
 fn main() -> glib::ExitCode {
@@ -198,6 +199,7 @@ impl Launchpad {
             state: RefCell::new(state),
             client,
             dots_by_app: RefCell::new(Vec::new()),
+            catalog_signature: RefCell::new(Vec::new()),
         });
 
         {
@@ -289,6 +291,7 @@ impl Launchpad {
 
     fn reload_catalog(&self) {
         let catalog = apps::list_bundles();
+        *self.catalog_signature.borrow_mut() = apps::icon_versions(&catalog);
         let ids: Vec<String> = catalog
             .iter()
             .map(|app| app.id.clone())
@@ -463,7 +466,8 @@ impl Launchpad {
             let target = entry.id.clone();
             button.connect_clicked(move |_| {
                 log_info!("launchpad: 启动 {}", target);
-                if let Err(err) = apps::launch_id(&target) {
+                let token = this.client.activation_token().ok().flatten();
+                if let Err(err) = apps::launch_id_with_token(&target, token.as_deref()) {
                     log_warn!("launchpad: 启动 {target} 失败: {err}");
                 }
                 this.hide();
@@ -617,7 +621,10 @@ impl Launchpad {
     fn update_running_dots(&self) {
         let running = self.state.borrow().running.clone();
         for (dot, app_id) in self.dots_by_app.borrow().iter() {
-            dot.set_visible(running.iter().any(|id| id == app_id));
+            let state = self.state.borrow();
+            dot.set_visible(running.iter().any(|id| {
+                apps::find_in(&state.catalog, id).is_some_and(|entry| entry.id == *app_id)
+            }));
         }
     }
 
@@ -627,6 +634,15 @@ impl Launchpad {
             let Some(launchpad) = this.upgrade() else {
                 return glib::ControlFlow::Break;
             };
+            if launchpad.window.is_visible() {
+                let catalog = apps::list_bundles();
+                if catalog != launchpad.state.borrow().catalog
+                    || apps::icon_versions(&catalog) != *launchpad.catalog_signature.borrow()
+                {
+                    launchpad.reload_catalog();
+                    launchpad.render();
+                }
+            }
             let running = match launchpad.client.windows() {
                 Ok(windows) => windows
                     .into_iter()
@@ -700,26 +716,7 @@ fn app_tile(entry: &AppEntry, dots: &RefCell<Vec<(gtk::Box, String)>>) -> gtk::B
 }
 
 fn app_image(icon: &str, size: i32) -> gtk::Image {
-    if icon.starts_with('/') && std::path::Path::new(icon).is_file() {
-        if let Ok(texture) = gtk::gdk::Texture::from_filename(icon) {
-            let image = gtk::Image::from_paintable(Some(&texture));
-            image.set_pixel_size(size);
-            return image;
-        }
-    }
-    if !icon.is_empty() {
-        let display = gtk::gdk::Display::default();
-        let has_icon = display
-            .as_ref()
-            .map(|display| gtk::IconTheme::for_display(display).has_icon(icon))
-            .unwrap_or(false);
-        if has_icon {
-            let image = gtk::Image::from_icon_name(icon);
-            image.set_pixel_size(size);
-            return image;
-        }
-    }
-    themed_image("application-x-executable-symbolic", size)
+    apps::icon::image(icon, size)
 }
 
 fn themed_image(icon: &str, size: i32) -> gtk::Image {

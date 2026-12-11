@@ -73,6 +73,7 @@ mod tests {
             icon: String::new(),
             terminal: false,
             enhanced: false,
+            window_ids: Vec::new(),
         }
     }
 

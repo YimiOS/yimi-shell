@@ -136,7 +136,7 @@ loop.run()
         result = subprocess.run(args, env=client_env, timeout=5, capture_output=True)
         return result.stdout.decode() if result.returncode == 0 else None
 
-    def accessible_click(label):
+    def accessible_click(label, check_only=False, expected=True):
         # AT-SPI uses a dedicated temporary bus, never the host accessibility
         # registry. This invokes the real GTK button action/connected handler.
         subprocess.run([sys.executable, "-c", '''import gi, sys, time
@@ -158,16 +158,21 @@ def find(node, label, depth=0):
     except Exception:
         pass
     return None
-for _ in range(30):
+for _ in range(80):
     button = find(Atspi.get_desktop(0), sys.argv[1])
-    if button:
+    if sys.argv[2] == "check":
+        if bool(button) == (sys.argv[3] == "present"):
+            print("PASS Dock accessibility state: " + sys.argv[1] + " " + sys.argv[3], flush=True)
+            break
+    elif button:
         assert button.get_action_iface().do_action(0)
         print("PASS real GTK button action: " + sys.argv[1], flush=True)
         break
     time.sleep(.1)
 else:
     raise RuntimeError("Accessible button not found: " + sys.argv[1])
-''', label], env=client_env, check=True, timeout=20)
+''', label, 'check' if check_only else 'click', 'present' if expected else 'absent'],
+                       env=client_env, check=True, timeout=20)
 
     def host_window_id():
         result = subprocess.run(["niri", "msg", "--json", "windows"],
@@ -237,6 +242,9 @@ else:
                                "private accessibility bus started")[0]
             client_env.update(AT_SPI_BUS_ADDRESS=address, GTK_A11Y="atspi")
             launch(["/usr/libexec/at-spi2-registryd"], "accessibility-registry", client_env)
+        # Include only this private test bundle root plus installed system apps.
+        (run / "bundles").mkdir()
+        client_env["YIMI_APPLICATIONS_DIRS"] = f"{run / 'bundles'}:/Applications"
         shell_bin = str(ROOT / "shell/target/release/yimi-shell")
         shell = launch([shell_bin], "shell", client_env)
         wait_for(lambda: "startup complete" in log("shell"), "Panel and Dock mapped")
@@ -247,6 +255,37 @@ else:
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         assert shell.poll() is None
         print("PASS Shell second-instance activation", flush=True)
+
+        if os.environ.get("YIMI_SMOKE_ACCESSIBILITY") == "1":
+            # No .desktop change: exercise mapp polling and external atomic dock.json edits.
+            bundle = run / "bundles/SyncProbe.mapp"
+            bundle.mkdir()
+            info = bundle / "Info.toml"
+            def write_probe(name):
+                info.write_text(f'''id = "dev.yimi.SyncProbe"
+exec = "/bin/true"
+[names]
+default = "{name}"
+zh_CN = "{name}"
+en = "{name}"
+''')
+            write_probe("Yimi Dock Sync Before")
+            layout = run / "config/yimi/dock.json"
+            layout.parent.mkdir(parents=True, exist_ok=True)
+            def set_probe_pinned(ids):
+                pending = layout.with_suffix(".json.pending")
+                pending.write_text(json.dumps({"pinned": ids}))
+                pending.replace(layout)
+            set_probe_pinned(["mapp:dev.yimi.SyncProbe"])
+            accessible_click("Yimi Dock Sync Before", check_only=True)
+            write_probe("Yimi Dock Sync After")
+            accessible_click("Yimi Dock Sync After", check_only=True)
+            info.unlink()
+            bundle.rmdir()
+            accessible_click("dev.yimi.SyncProbe", check_only=True)
+            set_probe_pinned([])
+            accessible_click("dev.yimi.SyncProbe", check_only=True, expected=False)
+            print("PASS live bundle install/update/removal and external Dock pins", flush=True)
 
         layer_library = ctypes.util.find_library("gtk4-layer-shell")
         if not layer_library:

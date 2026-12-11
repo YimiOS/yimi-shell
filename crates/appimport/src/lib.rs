@@ -171,6 +171,7 @@ struct GeneratedInfo {
     kind: String,
     exec: String,
     icon: String,
+    window_ids: Vec<String>,
     comment: String,
     source: String,
     enhanced: bool,
@@ -192,6 +193,7 @@ struct DesktopInfo {
     comment: String,
     icon: String,
     path: PathBuf,
+    window_ids: Vec<String>,
 }
 
 fn locale_tags() -> Vec<String> {
@@ -262,6 +264,12 @@ fn parse_desktop(path: &Path) -> Option<DesktopInfo> {
         comment: localized(&fields, "Comment").cloned().unwrap_or_default(),
         icon: fields.get("Icon").cloned().unwrap_or_default(),
         path: path.to_path_buf(),
+        window_ids: fields
+            .get("StartupWMClass")
+            .filter(|value| !value.is_empty())
+            .cloned()
+            .into_iter()
+            .collect(),
     })
 }
 
@@ -701,6 +709,10 @@ fn import_appimage_mode(
             bundle_name,
             kind: "appimage".to_string(),
             exec: entry,
+            window_ids: desktop
+                .as_ref()
+                .map(|entry| entry.window_ids.clone())
+                .unwrap_or_default(),
             icon,
             comment,
             source: "appimage".to_string(),
@@ -1898,5 +1910,21 @@ mod tests {
         assert!(!valid_key_id("../key"));
         assert!(!valid_key_id("/etc/passwd"));
         assert!(!valid_key_id(".hidden"));
+    }
+}
+
+#[cfg(test)]
+mod window_identity_tests {
+    use super::*;
+    #[test]
+    fn import_preserves_startup_window_class() {
+        let path =
+            env::temp_dir().join(format!("yimi-window-alias-{}.desktop", std::process::id()));
+        fs::write(&path, "[Desktop Entry]\nType=Application\nName=Demo\nExec=demo\nStartupWMClass=ActualDemoWindow\n").unwrap();
+        assert_eq!(
+            parse_desktop(&path).unwrap().window_ids,
+            ["ActualDemoWindow"]
+        );
+        fs::remove_file(path).unwrap();
     }
 }

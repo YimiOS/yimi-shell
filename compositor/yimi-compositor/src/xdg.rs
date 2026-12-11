@@ -119,15 +119,28 @@ impl XdgShellHandler for State {
         };
 
         if let Some(keyboard) = seat.get_keyboard() {
-            if keyboard.is_grabbed()
-                && !(keyboard.has_grab(serial)
-                    || keyboard.has_grab(grab.previous_serial().unwrap_or(serial)))
-            {
-                grab.ungrab(PopupUngrabStrategy::All);
-                return;
+            // An input method's persistent grab is text-input routing, not a
+            // competing modal popup. Replacing it would silently disconnect
+            // the IM while its protocol grab is still alive. Keep that route
+            // (and the client's existing keyboard focus) and let the toolkit
+            // route keys to its menu; the pointer popup grab below still owns
+            // outside-click dismissal. Ordinary modal grabs keep serial checks.
+            let input_method_grab = keyboard
+                .with_grab(|_, grab| {
+                    grab.is::<smithay::wayland::input_method::InputMethodKeyboardGrab>()
+                })
+                .unwrap_or(false);
+            if !input_method_grab {
+                if keyboard.is_grabbed()
+                    && !(keyboard.has_grab(serial)
+                        || keyboard.has_grab(grab.previous_serial().unwrap_or(serial)))
+                {
+                    grab.ungrab(PopupUngrabStrategy::All);
+                    return;
+                }
+                keyboard.set_focus(self, grab.current_grab(), serial);
+                keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
             }
-            keyboard.set_focus(self, grab.current_grab(), serial);
-            keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
         }
         if let Some(pointer) = seat.get_pointer() {
             if pointer.is_grabbed()

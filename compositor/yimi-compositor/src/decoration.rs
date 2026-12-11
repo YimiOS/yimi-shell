@@ -47,7 +47,10 @@ pub enum Hit {
 pub fn uses_server_decoration(window: &Window) -> bool {
     window
         .toplevel()
-        .is_some_and(|t| t.current_state().decoration_mode == Some(Mode::ServerSide))
+        .is_some_and(|t| match t.current_state().decoration_mode {
+            Some(mode) => mode == Mode::ServerSide,
+            None => crate::legacy_decoration::uses_server_decoration(t.wl_surface()),
+        })
 }
 
 pub fn frame_rect(content: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {

@@ -115,7 +115,11 @@ impl State {
             None => return,
         };
         let serial = next_serial();
-        let _ = keyboard.input(
+        if key_state == KeyState::Pressed {
+            self.last_user_input = Some(std::time::Instant::now());
+        }
+        let activation_focus = keyboard.current_focus();
+        let intercepted = keyboard.input(
             self,
             keycode,
             key_state,
@@ -243,6 +247,11 @@ impl State {
                 FilterResult::Forward
             },
         );
+        if intercepted.is_none() && key_state == KeyState::Pressed {
+            if let Some(surface) = activation_focus {
+                self.record_activation_input(serial, &surface);
+            }
+        }
     }
 
     fn on_pointer_motion_absolute<B: InputBackend>(
@@ -451,6 +460,9 @@ impl State {
             None => return,
         };
         let serial = next_serial();
+        if button_state == smithay::backend::input::ButtonState::Pressed {
+            self.last_user_input = Some(std::time::Instant::now());
+        }
         // The rendered cursor is authoritative, including sub-threshold drag
         // motion that has not been forwarded to Smithay's pointer focus yet.
         let location = self.cursor_location;
@@ -634,6 +646,11 @@ impl State {
             }
         }
 
+        if button_state == smithay::backend::input::ButtonState::Pressed {
+            if let Some(surface) = pointer.current_focus() {
+                self.record_activation_input(serial, &surface);
+            }
+        }
         pointer.button(
             self,
             &ButtonEvent {

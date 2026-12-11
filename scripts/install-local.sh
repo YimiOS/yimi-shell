@@ -3,6 +3,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ -d "$ROOT/../yimi-apps/crates/desktop-index" ]]; then
+    bash "$ROOT/scripts/check-app-catalog.sh" "$ROOT/../yimi-apps"
+fi
 names=(yimi-compositor yimi-shell yimi-launchpad yimi-search yimi-installer)
 sources=("$ROOT/compositor/target/release/yimi-compositor")
 for name in "${names[@]:1}"; do

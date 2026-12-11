@@ -7,8 +7,10 @@
 //! 右键菜单不在 56px 表面里建 `GtkPopover`，而是交给 `dock_menu` 的独立 overlay。
 
 use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gtk::glib;
 use gtk::prelude::*;
@@ -16,7 +18,7 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use yimi_shell_core::apps::{self, AppEntry};
 use yimi_shell_core::dock as store;
 use yimi_shell_core::Window as CompositorWindow;
-use yimi_shell_core::{log_info, log_warn, spawn_process, CompositorClient, Event};
+use yimi_shell_core::{log_info, log_warn, CompositorClient, Event};
 
 use crate::dock_menu::{DockAction, DockMenu};
 
@@ -71,16 +73,16 @@ static BUILTINS: &[Builtin] = &[
     Builtin {
         label: "文件",
         icon: "system-file-manager-symbolic",
-        app_ids: &["nautilus", "org.gnome.nautilus"],
-        program: "nautilus",
-        preferred_id: None,
+        app_ids: &["files", "org.yimi.Files", "nautilus", "org.gnome.nautilus"],
+        program: "/Applications/Files.mapp/bin/files",
+        preferred_id: Some("mapp:org.yimi.Files"),
     },
     Builtin {
         label: "设置",
         icon: "preferences-system-symbolic",
         app_ids: &["yimi-settings"],
         program: "yimi-settings",
-        preferred_id: Some("desktop:yimi-settings.desktop"),
+        preferred_id: Some("mapp:org.yimi.Settings"),
     },
 ];
 
@@ -113,6 +115,8 @@ struct Dock {
     state: RefCell<State>,
     /// 应用目录快照：`list_apps()` 要扫一遍 `.desktop`，不能每次重画都扫。
     catalog: RefCell<Vec<AppEntry>>,
+    app_monitor: gtk::gio::AppInfoMonitor,
+    icon_versions: RefCell<Vec<IconVersion>>,
     /// 上一次渲染的结构签名；焦点变化只更新圆点，不重建按钮。
     signature: RefCell<String>,
     dots: RefCell<Vec<(gtk::Box, String)>>,
@@ -156,12 +160,26 @@ pub fn build(app: &gtk::Application, client: Arc<dyn CompositorClient>) -> gtk::
         menu,
         state: RefCell::new(State { running, pinned }),
         catalog: RefCell::new(apps::list_apps()),
+        app_monitor: gtk::gio::AppInfoMonitor::get(),
+        icon_versions: RefCell::new(Vec::new()),
         signature: RefCell::new(String::new()),
         dots: RefCell::new(Vec::new()),
     });
 
     dock.render();
     dock.subscribe();
+    dock.sync_catalog();
+
+    // .desktop 安装/更新后刷新目录及图标，不能等注销才丢弃启动时快照。
+    // 结构签名不包含图标路径，需显式失效；同路径替换图标也应重建纹理。
+    let weak = Rc::downgrade(&dock);
+    dock.app_monitor.connect_changed(move |_| {
+        if let Some(dock) = weak.upgrade() {
+            dock.reload_pinned();
+            dock.signature.borrow_mut().clear();
+            dock.render();
+        }
+    });
 
     let weak = Rc::downgrade(&dock);
     dock.menu.set_refresh(Rc::new(move || {
@@ -227,12 +245,26 @@ impl Dock {
                     }
                 } else if program == "yimi-search" {
                     // 还没装原生 Search 时回退到 Tauri 版，避免按钮失效。
-                    if let Err(err) = spawn_process(program, &[]) {
+                    let token = this.client.activation_token().ok().flatten();
+                    if let Err(err) =
+                        yimi_shell_core::spawn_process_with_token(program, &[], token.as_deref())
+                    {
                         log_warn!("dock: 启动 yimi-search 失败（{err}），回退 yimi-launcher");
-                        spawn_or_log("yimi-launcher", &[]);
+                        if let Err(err) = yimi_shell_core::spawn_process_with_token(
+                            "yimi-launcher",
+                            &[],
+                            token.as_deref(),
+                        ) {
+                            log_warn!("dock: 启动 yimi-launcher 失败: {err}");
+                        }
                     }
                 } else {
-                    spawn_or_log(program, &[]);
+                    let token = this.client.activation_token().ok().flatten();
+                    if let Err(err) =
+                        yimi_shell_core::spawn_process_with_token(program, &[], token.as_deref())
+                    {
+                        log_warn!("dock: 启动 {program} 失败: {err}");
+                    }
                 }
             });
             let target = DockTarget {
@@ -280,7 +312,8 @@ impl Dock {
                     }
                     return;
                 }
-                if let Err(err) = apps::launch_id(&target_id) {
+                let token = this.client.activation_token().ok().flatten();
+                if let Err(err) = apps::launch_id_with_token(&target_id, token.as_deref()) {
                     log_warn!("dock: 启动 {target_id} 失败: {err}");
                 }
             });
@@ -360,7 +393,17 @@ impl Dock {
 
         let trash = themed_image("user-trash-symbolic", ICON_SIZE);
         let (trash_button, _trash_dot) = dock_button(&trash, "回收站", false);
-        trash_button.connect_clicked(|_| spawn_or_log("nautilus", &["trash://"]));
+        let trash_client = Arc::clone(&self.client);
+        trash_button.connect_clicked(move |_| {
+            let token = trash_client.activation_token().ok().flatten();
+            if let Err(err) = yimi_shell_core::spawn_process_with_token(
+                "nautilus",
+                &["trash://"],
+                token.as_deref(),
+            ) {
+                log_warn!("dock: 打开回收站失败: {err}");
+            }
+        });
         self.root.append(&trash_button);
         item_count += 1;
 
@@ -519,7 +562,7 @@ impl Dock {
             .find(|app| {
                 app_ids
                     .iter()
-                    .any(|candidate| candidate.eq_ignore_ascii_case(&app.app_id))
+                    .any(|candidate| pinned_matches(candidate, &app.app_id))
             })
             .cloned()
     }
@@ -530,6 +573,45 @@ impl Dock {
             Ok(pinned) => self.state.borrow_mut().pinned = pinned,
             Err(err) => log_warn!("dock: 重新读取固定项失败: {err}"),
         }
+    }
+
+    /// GAppInfoMonitor 不监视 mapp/iapp 内部和 dock.json。低频后台扫描补齐
+    /// 应用包安装/原位更新/卸载与外部固定项编辑；不在焦点事件中扫描磁盘。
+    fn sync_catalog(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            loop {
+                glib::timeout_future(Duration::from_secs(3)).await;
+                if weak.upgrade().is_none() {
+                    break;
+                }
+                let (tx, rx) = async_channel::bounded(1);
+                std::thread::spawn(move || {
+                    let catalog = apps::list_apps();
+                    let versions = icon_versions(&catalog);
+                    let _ = tx.send_blocking((catalog, versions, store::pinned()));
+                });
+                let Ok((catalog, versions, pinned)) = rx.recv().await else {
+                    break;
+                };
+                let Some(dock) = weak.upgrade() else { break };
+                let changed =
+                    *dock.catalog.borrow() != catalog || *dock.icon_versions.borrow() != versions;
+                let pinned_changed = if let Ok(pinned) = pinned {
+                    let changed = dock.state.borrow().pinned != pinned;
+                    dock.state.borrow_mut().pinned = pinned;
+                    changed
+                } else {
+                    false
+                };
+                if changed || pinned_changed {
+                    *dock.catalog.borrow_mut() = catalog;
+                    *dock.icon_versions.borrow_mut() = versions;
+                    dock.signature.borrow_mut().clear();
+                    dock.render();
+                }
+            }
+        });
     }
 
     fn subscribe(self: &Rc<Self>) {
@@ -561,9 +643,12 @@ impl Dock {
     }
 }
 
+use apps::{icon_versions, IconVersion};
+
 fn collect_running(client: &Arc<dyn CompositorClient>, previous: &[RunningApp]) -> Vec<RunningApp> {
     let Ok(windows) = client.windows() else {
-        return Vec::new();
+        // 一次 IPC 失败不能把所有运行标记清空。
+        return previous.to_vec();
     };
     group_running(&windows, previous)
 }
@@ -577,10 +662,13 @@ fn group_running(windows: &[CompositorWindow], previous: &[RunningApp]) -> Vec<R
         if window.app_id.is_empty() {
             continue;
         }
-        if let Some(existing) = result.iter_mut().find(|app| app.app_id == window.app_id) {
+        if let Some(existing) = result
+            .iter_mut()
+            .find(|app| app.app_id.eq_ignore_ascii_case(&window.app_id))
+        {
             let remembered = previous
                 .iter()
-                .find(|app| app.app_id == window.app_id)
+                .find(|app| app.app_id.eq_ignore_ascii_case(&window.app_id))
                 .is_some_and(|app| app.window_id == window.id);
             if window.is_focused || (!existing.focused && remembered) {
                 existing.window_id = window.id;
@@ -613,7 +701,7 @@ fn builtin_matches(builtin: &Builtin, app_id: &str) -> bool {
     builtin
         .app_ids
         .iter()
-        .any(|candidate| candidate.eq_ignore_ascii_case(app_id))
+        .any(|candidate| pinned_matches(candidate, app_id))
 }
 
 fn pinned_matches(id: &str, app_id: &str) -> bool {
@@ -626,7 +714,13 @@ fn pinned_matches(id: &str, app_id: &str) -> bool {
     let target = normalize_ident(app_id);
     !key.is_empty()
         && !target.is_empty()
-        && (key == target || target.ends_with(&key) || key.ends_with(&target))
+        && (key == target
+            || app_id
+                .to_lowercase()
+                .ends_with(&format!(".{}", tail.to_lowercase()))
+            || tail
+                .to_lowercase()
+                .ends_with(&format!(".{}", app_id.to_lowercase())))
 }
 
 /// 去掉标点/大小写差异：`Clash Verge.desktop` → `clashverge`，`clash-verge` → `clashverge`。
@@ -640,11 +734,23 @@ fn normalize_ident(value: &str) -> String {
 
 /// 固定项能用来匹配运行窗口的键：图标名、ID 尾段、去掉 `.desktop` 的尾段。
 fn entry_keys(entry: &AppEntry) -> Vec<String> {
-    let mut keys = Vec::new();
+    let mut keys = entry.window_ids.clone();
     let icon = entry.icon.to_lowercase();
     if !icon.is_empty() && !icon.starts_with('/') {
         keys.push(icon);
     }
+    if Path::new(&entry.icon).is_absolute() {
+        if let Some(stem) = Path::new(&entry.icon)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+        {
+            // icon.png 是通用资源名，不能拿它把无关窗口归成同一个应用。
+            if !matches!(stem, "icon" | "logo") {
+                keys.push(stem.to_string());
+            }
+        }
+    }
+    keys.push(entry.name.clone());
     let tail = entry.id.rsplit(':').next().unwrap_or(&entry.id);
     keys.push(tail.to_string());
     if let Some(stripped) = tail.strip_suffix(".desktop") {
@@ -683,26 +789,7 @@ fn themed_image(icon: &str, size: i32) -> gtk::Image {
 
 /// 应用目录里的图标：绝对路径直接读成 `GdkTexture`，否则走图标主题。
 fn app_image(icon: &str, size: i32) -> gtk::Image {
-    if icon.starts_with('/') && std::path::Path::new(icon).is_file() {
-        if let Ok(texture) = gtk::gdk::Texture::from_filename(icon) {
-            let image = gtk::Image::from_paintable(Some(&texture));
-            image.set_pixel_size(size);
-            return image;
-        }
-    }
-    if !icon.is_empty() {
-        let display = gtk::gdk::Display::default();
-        let has_icon = display
-            .as_ref()
-            .map(|display| gtk::IconTheme::for_display(display).has_icon(icon))
-            .unwrap_or(false);
-        if has_icon {
-            let image = gtk::Image::from_icon_name(icon);
-            image.set_pixel_size(size);
-            return image;
-        }
-    }
-    themed_image("application-x-executable-symbolic", size)
+    apps::icon::image(icon, size)
 }
 
 fn dock_button(image: &gtk::Image, tooltip: &str, running: bool) -> (gtk::Button, gtk::Box) {
@@ -724,13 +811,6 @@ fn dock_button(image: &gtk::Image, tooltip: &str, running: bool) -> (gtk::Button
 
     button.set_child(Some(&overlay));
     (button, dot)
-}
-
-fn spawn_or_log(program: &str, args: &[&str]) {
-    log_info!("dock: 启动 {program} {args:?}");
-    if let Err(err) = spawn_process(program, args) {
-        log_warn!("dock: 启动 {program} 失败: {err}");
-    }
 }
 
 fn screen_width() -> Option<i32> {
@@ -769,6 +849,69 @@ mod tests {
     }
 
     #[test]
+    fn settings_uses_bundle_icon_and_groups_its_existing_window() {
+        let settings = BUILTINS.iter().find(|item| item.label == "设置").unwrap();
+        let entry = |id: &str, icon: &str| AppEntry {
+            id: id.into(),
+            kind: "mapp".into(),
+            name: "设置".into(),
+            comment: String::new(),
+            icon: icon.into(),
+            terminal: false,
+            enhanced: false,
+            window_ids: Vec::new(),
+        };
+        let catalog = vec![
+            entry("desktop:yimi-settings.desktop", "preferences-system"),
+            entry(
+                "mapp:org.yimi.Settings",
+                "/Applications/Settings.mapp/Resources/icon.png",
+            ),
+        ];
+        let selected = builtin_entry(&catalog, settings).unwrap();
+        assert_eq!(selected.id, "mapp:org.yimi.Settings");
+        assert_eq!(
+            selected.icon,
+            "/Applications/Settings.mapp/Resources/icon.png"
+        );
+        assert!(builtin_matches(settings, "yimi-settings"));
+    }
+
+    #[test]
+    fn matching_does_not_merge_unrelated_suffixes_and_covers_bundle_names() {
+        assert!(!pinned_matches("terminal", "gnome-terminal"));
+        assert!(!pinned_matches("code", "barcode"));
+        assert!(pinned_matches("org.yimi.Settings", "settings"));
+        assert!(pinned_matches("QQ Music", "qqmusic"));
+        let files = BUILTINS.iter().find(|item| item.label == "文件").unwrap();
+        assert!(builtin_matches(files, "files"));
+    }
+
+    #[test]
+    fn unchanged_icon_path_detects_replacement_and_removal() {
+        let path = std::env::temp_dir().join(format!("yimi-dock-icon-{}", std::process::id()));
+        let entry = AppEntry {
+            id: "mapp:probe".into(),
+            kind: "mapp".into(),
+            name: "Probe".into(),
+            comment: String::new(),
+            icon: path.to_string_lossy().into_owned(),
+            terminal: false,
+            enhanced: false,
+            window_ids: Vec::new(),
+        };
+        let catalog = [entry];
+        let missing = icon_versions(&catalog);
+        std::fs::write(&path, b"first").unwrap();
+        let first = icon_versions(&catalog);
+        assert_ne!(missing, first);
+        std::fs::write(&path, b"replacement image").unwrap();
+        assert_ne!(first, icon_versions(&catalog));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(missing, icon_versions(&catalog));
+    }
+
+    #[test]
     fn pinned_id_matches_running_app_id() {
         assert!(pinned_matches("desktop:Clash Verge.desktop", "clash-verge"));
         assert!(pinned_matches("clash-verge", "clash-verge"));
@@ -792,6 +935,7 @@ mod tests {
             icon: "clash-verge".to_string(),
             terminal: false,
             enhanced: false,
+            window_ids: Vec::new(),
         };
         let keys = entry_keys(&entry);
         assert!(keys.contains(&"clash-verge".to_string()));

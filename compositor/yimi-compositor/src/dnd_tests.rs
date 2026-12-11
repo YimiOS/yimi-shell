@@ -13,6 +13,7 @@ use wayland_client::protocol::{
 pub const PAYLOAD: &[u8] = b"file:///tmp/Yimi%20drag.txt\r\nfile:///tmp/%E4%B8%AD%E6%96%87.txt\r\n";
 #[derive(Default)]
 pub struct DragReport {
+    pub activation: Arc<activation_tests::ActivationReport>,
     pub start: AtomicBool,
     pub cursor_offset_probe: AtomicBool,
     pub without_icon: AtomicBool,
@@ -28,7 +29,7 @@ pub struct DragReport {
 
 pub struct DragClient {
     pub manager: Option<wl_data_device_manager::WlDataDeviceManager>,
-    seat: Option<wl_seat::WlSeat>,
+    pub(super) seat: Option<wl_seat::WlSeat>,
     device: Option<wl_data_device::WlDataDevice>,
     pointer: Option<wl_pointer::WlPointer>,
     offer: Option<wl_data_offer::WlDataOffer>,
@@ -95,6 +96,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Probe {
                 cursor.commit();
             }
         }
+        activation_tests::pointer_event(s, &event, qh);
         if let wl_pointer::Event::Button {
             serial,
             state: wayland_client::WEnum::Value(wl_pointer::ButtonState::Pressed),

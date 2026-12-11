@@ -785,6 +785,7 @@ pub(crate) fn launch(
     display: BundleDisplay,
     x11_display: Option<&str>,
     extra_args: &[String],
+    activation_token: Option<&str>,
 ) -> Result<(), String> {
     if !dir.is_dir() {
         return Err(format!("应用目录不存在: {}", dir.display()));
@@ -892,6 +893,12 @@ pub(crate) fn launch(
                 .arg("x11");
         }
         BundleDisplay::Auto => {}
+    }
+    if let Some(token) = activation_token {
+        command
+            .arg("--setenv")
+            .arg("XDG_ACTIVATION_TOKEN")
+            .arg(token);
     }
     command
         .arg("--setenv")
@@ -1004,6 +1011,7 @@ mod tests {
             BundleDisplay::Wayland,
             None,
             &[],
+            None,
         )
         .unwrap();
         let home = sandbox_root.join("iapp_test.Probe/home/probe");
@@ -1151,6 +1159,7 @@ mod tests {
             BundleDisplay::Wayland,
             None,
             &[],
+            None,
         )
         .unwrap();
 

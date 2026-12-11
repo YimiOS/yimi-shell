@@ -84,6 +84,10 @@ pub trait CompositorClient: Send + Sync {
     /// 按 1-based 序号切换工作区（Panel 的工作区按钮）。
     fn focus_workspace(&self, idx: u8) -> Result<()>;
     fn focus_window(&self, id: u64) -> Result<()>;
+    /// Ask Smithay for a one-use token tied to recent real user input.
+    fn activation_token(&self) -> Result<Option<String>> {
+        Ok(None)
+    }
     fn close_window(&self, id: u64) -> Result<()>;
 
     /// 启动一个应用/命令，由 Shell 负责回收子进程。

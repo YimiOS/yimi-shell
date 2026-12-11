@@ -62,7 +62,7 @@ fn main() -> glib::ExitCode {
 
         let client: Arc<dyn CompositorClient> = compositor_from_env();
         let bus = StatusBus::new();
-        let overlays = Overlays::build(app, client.as_ref(), bus.clone());
+        let overlays = Overlays::build(app, Arc::clone(&client), bus.clone());
         let tray_menu = TrayMenu::build();
         let dock = dock::build(app, Arc::clone(&client));
         let panel = panel::build(app, client, overlays, tray_menu, bus);

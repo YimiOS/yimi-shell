@@ -650,7 +650,10 @@ fn cursor_element(
 /// Explicit, same-user IPC capture. Render the same scene into an offscreen
 /// target so DRM direct scanout/overlay planes are included without touching
 /// the presented buffers, switching the VT, or continuously reading pixels.
-pub fn capture(state: &mut State) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+pub fn capture(
+    state: &mut State,
+    show_pointer: bool,
+) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
     use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt, time::SystemTime};
     let border_rect = focused_border_rect(state);
     let headers = state.header_frames();
@@ -684,12 +687,16 @@ pub fn capture(state: &mut State) -> Result<std::path::PathBuf, Box<dyn std::err
         &headers,
     )?;
     let mut elements = Vec::new();
-    match cursor_element(renderer, cursor_status, *cursor_location, cursor_theme) {
-        Some(CursorElement::Surface(element)) => {
-            elements.push(YimiRenderElements::Surface(element))
+    if show_pointer {
+        match cursor_element(renderer, cursor_status, *cursor_location, cursor_theme) {
+            Some(CursorElement::Surface(element)) => {
+                elements.push(YimiRenderElements::Surface(element))
+            }
+            Some(CursorElement::Default(element)) => {
+                elements.push(YimiRenderElements::Arrow(element))
+            }
+            None => {}
         }
-        Some(CursorElement::Default(element)) => elements.push(YimiRenderElements::Arrow(element)),
-        None => {}
     }
     elements.extend(
         dnd_elements(

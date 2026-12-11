@@ -165,6 +165,11 @@ impl CompositorClient for NiriClient {
         self.action(&["focus-workspace", &idx.to_string()])
     }
 
+    fn activation_token(&self) -> Result<Option<String>> {
+        // niri owns activation tokens internally; preserve its native launcher behavior.
+        Ok(None)
+    }
+
     fn focus_window(&self, id: u64) -> Result<()> {
         self.action(&["focus-window", "--id", &id.to_string()])
     }

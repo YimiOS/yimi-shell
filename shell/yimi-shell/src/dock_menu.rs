@@ -172,12 +172,17 @@ impl DockMenu {
                 }
             }
             DockAction::LaunchProgram(program) => {
-                if let Err(err) = yimi_shell_core::spawn_process(program, &[]) {
+                let token = self.client.activation_token().ok().flatten();
+                if let Err(err) =
+                    yimi_shell_core::spawn_process_with_token(program, &[], token.as_deref())
+                {
                     log_warn!("dock: 启动 {program} 失败: {err}");
                 }
             }
             DockAction::LaunchId(id) => {
-                if let Err(err) = yimi_shell_core::apps::launch_id(id) {
+                let token = self.client.activation_token().ok().flatten();
+                if let Err(err) = yimi_shell_core::apps::launch_id_with_token(id, token.as_deref())
+                {
                     log_warn!("dock: 启动 {id} 失败: {err}");
                 }
             }

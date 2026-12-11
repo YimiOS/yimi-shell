@@ -30,6 +30,9 @@ use wayland_protocols::xdg::{
     shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base},
 };
 
+#[path = "activation_tests.rs"]
+mod activation_tests;
+
 #[path = "dnd_tests.rs"]
 mod dnd_tests;
 use dnd_tests::{DragClient, DragReport};
@@ -48,6 +51,7 @@ struct Probe {
     negotiated: Arc<AtomicU32>,
     closed: bool,
     drag: DragClient,
+    activation: activation_tests::ActivationClient,
 }
 impl Dispatch<wl_registry::WlRegistry, ()> for Probe {
     fn event(
@@ -66,6 +70,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Probe {
         {
             match interface.as_str() {
                 "wl_compositor" => s.compositor = Some(registry.bind(name, version.min(4), qh, ())),
+                "xdg_activation_v1" => s.activation.manager = Some(registry.bind(name, 1, qh, ())),
                 "wl_shm" => s.shm = Some(registry.bind(name, 1, qh, ())),
                 "wl_seat" => s
                     .drag
@@ -122,7 +127,7 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for Probe {
         xdg: &xdg_surface::XdgSurface,
         event: xdg_surface::Event,
         _: &(),
-        _: &Connection,
+        connection: &Connection,
         qh: &QueueHandle<Self>,
     ) {
         if let xdg_surface::Event::Configure { serial } = event {
@@ -141,6 +146,7 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for Probe {
             surface.attach(Some(&buffer), 0, 0);
             surface.damage(0, 0, s.width, s.height);
             surface.commit();
+            activation_tests::send_activation(s, connection, qh);
         }
     }
 }
@@ -193,6 +199,7 @@ fn run_probe(
         height: 200,
         negotiated,
         closed: false,
+        activation: activation_tests::ActivationClient::new(drag_report.activation.clone()),
         drag: DragClient::new(drag_report),
     };
     if queue.roundtrip(&mut probe).is_err() {
@@ -714,3 +721,9 @@ fn resize_cursor_survives_pointer_leave_and_delayed_client_updates() {
     f.state
         .pointer_button(BTN_LEFT, ButtonState::Released, f.time + 3);
 }
+
+#[path = "popup_tests.rs"]
+mod popup_tests;
+
+#[path = "legacy_decoration_tests.rs"]
+mod legacy_decoration_tests;

@@ -16,7 +16,7 @@ use gtk4_layer_shell::{KeyboardMode, Layer, LayerShell};
 use yimi_shell_core::apps::{self, AppEntry};
 use yimi_shell_core::power::PowerAction;
 use yimi_shell_core::search::{self, format_number};
-use yimi_shell_core::{compositor_from_env, log_info, log_warn, spawn_process, CompositorClient};
+use yimi_shell_core::{compositor_from_env, log_info, log_warn, CompositorClient};
 
 const APP_ID: &str = "dev.yimi.Search";
 const WINDOW_WIDTH: i32 = 680;
@@ -443,7 +443,8 @@ impl Search {
         log_info!("search: 执行 {}", hit.title);
         match hit.action {
             Action::Launch(id) => {
-                if let Err(err) = apps::launch_id(&id) {
+                let token = self.client.activation_token().ok().flatten();
+                if let Err(err) = apps::launch_id_with_token(&id, token.as_deref()) {
                     log_warn!("search: 启动 {id} 失败: {err}");
                 }
             }
@@ -454,12 +455,20 @@ impl Search {
             }
             Action::OpenPath(path) => {
                 let text = path.display().to_string();
-                if let Err(err) = spawn_process("xdg-open", &[&text]) {
+                let token = self.client.activation_token().ok().flatten();
+                if let Err(err) = yimi_shell_core::spawn_process_with_token(
+                    "xdg-open",
+                    &[&text],
+                    token.as_deref(),
+                ) {
                     log_warn!("search: 打开 {text} 失败: {err}");
                 }
             }
             Action::OpenUrl(url) => {
-                if let Err(err) = spawn_process("xdg-open", &[&url]) {
+                let token = self.client.activation_token().ok().flatten();
+                if let Err(err) =
+                    yimi_shell_core::spawn_process_with_token("xdg-open", &[&url], token.as_deref())
+                {
                     log_warn!("search: 打开 {url} 失败: {err}");
                 }
             }
@@ -471,7 +480,10 @@ impl Search {
                 }
             }
             Action::RunProgram(program) => {
-                if let Err(err) = spawn_process(program, &[]) {
+                let token = self.client.activation_token().ok().flatten();
+                if let Err(err) =
+                    yimi_shell_core::spawn_process_with_token(program, &[], token.as_deref())
+                {
                     log_warn!("search: 启动 {program} 失败: {err}");
                 }
             }

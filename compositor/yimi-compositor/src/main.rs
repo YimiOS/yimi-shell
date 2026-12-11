@@ -18,12 +18,14 @@
 //! backend still needs further real TTY acceptance. Negotiated compact server
 //! decorations and input methods are implemented; XWayland remains pending.
 
+mod activation;
 mod cursor;
 mod decoration;
 mod drm;
 mod input;
 mod ipc;
 mod layout;
+mod legacy_decoration;
 mod render;
 mod state;
 mod xdg;
@@ -432,6 +434,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
                 state.space.refresh();
                 state.popups.cleanup();
+                state.prune_activation_tokens();
                 if let Err(err) = display_handle.flush_clients() {
                     tracing::error!(?err, "failed to flush clients");
                     break;
@@ -530,6 +533,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
                 state.space.refresh();
                 state.popups.cleanup();
+                state.prune_activation_tokens();
                 if let Err(err) = display_handle.flush_clients() {
                     tracing::error!(?err, "failed to flush clients");
                     break;

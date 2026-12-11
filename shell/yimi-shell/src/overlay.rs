@@ -9,6 +9,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gtk::glib;
@@ -17,7 +18,7 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::status_bus::StatusBus;
 use yimi_shell_core::indicators::{self, Indicators};
-use yimi_shell_core::{log_warn, spawn_process, CompositorClient, PowerAction, SystemInfo};
+use yimi_shell_core::{log_warn, CompositorClient, PowerAction, SystemInfo};
 
 struct Overlay {
     window: gtk::Window,
@@ -103,7 +104,7 @@ pub struct Overlays {
 impl Overlays {
     pub fn build(
         app: &gtk::Application,
-        client: &dyn CompositorClient,
+        client: Arc<dyn CompositorClient>,
         bus: StatusBus,
     ) -> Rc<Self> {
         let compositor = client
@@ -115,7 +116,7 @@ impl Overlays {
 
         let mut control =
             build_overlay(app, "yimi-control-center", "control-center-card", 286, true);
-        let refresh = fill_control_center(&control.card, bus);
+        let refresh = fill_control_center(&control.card, bus, client);
         control.refresh = Some(refresh);
 
         Rc::new(Self { menu, control })
@@ -397,7 +398,11 @@ fn kv_row_with(key: &str, value: &gtk::Label, action: Option<&gtk::Button>) -> g
 }
 
 /// 控制中心只放“现在就能用”的快捷控制与状态，电源动作统一在左上角系统菜单。
-fn fill_control_center(card: &gtk::Box, bus: StatusBus) -> Refresh {
+fn fill_control_center(
+    card: &gtk::Box,
+    bus: StatusBus,
+    client: Arc<dyn CompositorClient>,
+) -> Refresh {
     let title = gtk::Label::new(Some("控制中心"));
     title.add_css_class("card-title");
     title.set_halign(gtk::Align::Start);
@@ -429,8 +434,12 @@ fn fill_control_center(card: &gtk::Box, bus: StatusBus) -> Refresh {
     let settings = gtk::Button::with_label("打开设置");
     settings.add_css_class("card-button");
     settings.set_halign(gtk::Align::Fill);
-    settings.connect_clicked(|_| {
-        if let Err(err) = spawn_process("yimi-settings", &[]) {
+    let settings_client = Arc::clone(&client);
+    settings.connect_clicked(move |_| {
+        let token = settings_client.activation_token().ok().flatten();
+        if let Err(err) =
+            yimi_shell_core::spawn_process_with_token("yimi-settings", &[], token.as_deref())
+        {
             log_warn!("overlay: 打开设置失败: {err}");
         }
     });

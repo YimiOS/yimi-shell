@@ -13,6 +13,11 @@ toml = "1"
 async-channel = "2"
 yimi-desktop-index = { path = "../../crates/desktop-index" }
 yimi-compositor-ipc = { path = "../../compositor/yimi-compositor-ipc" }
+
+
 yimi-calc = { path = "../../crates/calc" }
 yimi-fsearch = { path = "../../crates/fsearch" }
 zbus = "5.13.2"
+
+[features]
+gtk4-icons = ["yimi-desktop-index/gtk4-icons"]
