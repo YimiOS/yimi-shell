@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 fn usage() {
-    println!("用法: yimi-appimport <AppImage> [--system] [--replace]");
+    println!("用法: yimi-appimport <AppImage> [--replace]");
     println!("       yimi-appimport --remove <id>");
     println!("       yimi-appimport --check-update <id>");
     println!("       yimi-appimport --update <id>");
@@ -13,9 +13,9 @@ fn usage() {
     println!("       yimi-appimport --revoke-key <id> [--system]");
     println!("       yimi-appimport --unrevoke-key <id> [--system]");
     println!("       yimi-appimport --list-trusted-keys");
-    println!("默认导入到 ~/Applications；--system 需要 root，导入到 /Applications。");
-    println!("--replace 会替换同 ID 的已有 .iapp。");
-    println!("--remove 删除 .iapp；系统级应用需要 root（Settings 通过 pkexec 调用）。");
+    println!("应用安装到 ~/Applications；不支持系统级应用导入或删除。");
+    println!("--replace 会替换同 ID、同类型的已有用户应用。");
+    println!("--remove 删除用户应用；系统自带应用不可删除。");
     println!("--check-update 读取应用的 update_url JSON 清单并比较版本。");
     println!("--check-updates 批量检查所有带 update_url 的 .iapp，并写入更新状态缓存。");
     println!("--update 验证清单 Ed25519 签名、下载、校验 SHA-256 后替换同 ID 的 .iapp；");
@@ -443,7 +443,7 @@ fn main() -> ExitCode {
     }
 
     let Some(source) = source else {
-        eprintln!("用法: yimi-appimport <AppImage> [--system] [--replace]");
+        eprintln!("用法: yimi-appimport <AppImage> [--replace]");
         eprintln!("       yimi-appimport --remove <id>");
         eprintln!("       yimi-appimport --check-update <id>");
         eprintln!("       yimi-appimport --update <id>");

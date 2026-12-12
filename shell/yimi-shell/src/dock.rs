@@ -455,10 +455,14 @@ impl Dock {
         let gesture = gtk::GestureClick::new();
         gesture.set_button(3);
         let this = Rc::clone(self);
-        let target_button = button.clone();
+        // Avoid button -> controller -> closure -> button reference cycle.
+        let target_button = button.downgrade();
 
         gesture.connect_pressed(move |gesture, _, _, _| {
             gesture.set_state(gtk::EventSequenceState::Claimed);
+            let Some(target_button) = target_button.upgrade() else {
+                return;
+            };
             let Some(x) = this.menu_x(&target_button) else {
                 return;
             };

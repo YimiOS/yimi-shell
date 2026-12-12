@@ -22,12 +22,16 @@ fn main() -> glib::ExitCode {
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();
 
-    app.connect_activate(|app| {
+    app.connect_startup(|_| {
+        if let Some(display) = gtk::gdk::Display::default() {
+            yimi_gtk::ThemeProvider::new(&display, yimi_gtk::Theme::Dark);
+        }
         install_css();
+    });
+    app.connect_activate(|app| {
         open_window(app, None);
     });
     app.connect_open(|app, files, _| {
-        install_css();
         for file in files {
             let path = file.path();
             if let Some(path) = path {
@@ -58,7 +62,7 @@ fn open_window(app: &gtk::Application, source: Option<PathBuf>) {
         .default_width(460)
         .default_height(300)
         .build();
-    window.add_css_class("installer-window");
+    window.add_css_class("yimi-window");
 
     let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
     root.add_css_class("installer-card");
@@ -113,21 +117,17 @@ fn open_window(app: &gtk::Application, source: Option<PathBuf>) {
     buttons.set_valign(gtk::Align::End);
     buttons.set_vexpand(true);
 
-    let open_launchpad = gtk::Button::with_label("打开启动台");
-    open_launchpad.add_css_class("installer-secondary");
+    let open_launchpad = yimi_gtk::button("打开启动台", yimi_gtk::ButtonVariant::Secondary);
     open_launchpad.set_visible(false);
     buttons.append(&open_launchpad);
 
-    let run_once = gtk::Button::with_label("直接运行");
-    run_once.add_css_class("installer-secondary");
+    let run_once = yimi_gtk::button("直接运行", yimi_gtk::ButtonVariant::Secondary);
     buttons.append(&run_once);
 
-    let cancel = gtk::Button::with_label("取消");
-    cancel.add_css_class("installer-secondary");
+    let cancel = yimi_gtk::button("取消", yimi_gtk::ButtonVariant::Secondary);
     buttons.append(&cancel);
 
-    let install_button = gtk::Button::with_label("安装");
-    install_button.add_css_class("installer-primary");
+    let install_button = yimi_gtk::button("安装", yimi_gtk::ButtonVariant::Primary);
     buttons.append(&install_button);
     root.append(&buttons);
 
@@ -235,7 +235,7 @@ impl Installer {
 
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
-            let result = yimi_app_import::import_appimage_replace(&source, false);
+            let result = yimi_app_import::import_appimage(&source, false);
             let _ = tx.send_blocking(result);
         });
 

@@ -1,0 +1,18 @@
+[package]
+name = "yimi-gtk"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.92"
+description = "Shared TDesign-based GTK4 primitives for Yimi native applications"
+
+[dependencies]
+gtk = { package = "gtk4", version = "0.11", features = ["v4_18"] }
+
+[features]
+adwaita-preview = ["dep:libadwaita"]
+
+[dependencies.libadwaita]
+version = "0.9"
+features = ["v1_7", "gtk_v4_18"]
+optional = true

@@ -657,7 +657,7 @@ impl IndicatorsUi {
     }
 
     fn start(&self) {
-        let (tx, rx) = async_channel::unbounded::<Indicators>();
+        let (tx, rx) = async_channel::bounded::<Indicators>(1);
         // 读取线程：每 3s 读一轮；收到 nudge 就提前读。
         // 读操作要 fork 3–4 个子进程（wpctl/nmcli/fcitx5-remote/makoctl），
         // 绝不能放主线程。

@@ -9,3 +9,4 @@ license.workspace = true
 gtk = { package = "gtk4", version = "0.11", features = ["v4_18"] }
 async-channel = "2"
 yimi-app-import = { path = "../../crates/appimport" }
+yimi-gtk = { path = "../yimi-gtk" }

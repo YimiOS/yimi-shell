@@ -1,0 +1,13 @@
+@define-color yimi_page #181818;
+@define-color yimi_surface #242424;
+@define-color yimi_hover #2c2c2c;
+@define-color yimi_border #5e5e5e;
+@define-color yimi_text rgba(255, 255, 255, 0.90);
+@define-color yimi_secondary rgba(255, 255, 255, 0.55);
+@define-color yimi_brand #4582e6;
+@define-color yimi_brand_hover #2667d4;
+@define-color yimi_brand_active #699ef5;
+@define-color yimi_selected #1b2f51;
+@define-color yimi_error #c64751;
+@define-color yimi_success #059465;
+@define-color yimi_warning #cf6e2d;

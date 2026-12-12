@@ -142,11 +142,13 @@ impl DockMenu {
             text.set_xalign(0.0);
             button.set_child(Some(&text));
 
-            let this = Rc::clone(self);
+            let this = Rc::downgrade(self);
             button.connect_clicked(move |_| {
+                let Some(this) = this.upgrade() else { return };
                 this.hide();
                 this.run_action(&action);
-                if let Some(refresh) = this.refresh.borrow().as_ref() {
+                let refresh = this.refresh.borrow().clone();
+                if let Some(refresh) = refresh {
                     refresh();
                 }
             });

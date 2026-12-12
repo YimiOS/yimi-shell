@@ -40,6 +40,8 @@ cargo test --workspace
 
 ## 状态
 
+- 原生 GTK 基础组件统一入口：[`yimi-gtk`](shell/yimi-gtk/README.md)，应用接入清单见 [GTK 组件库维护](docs/gtk-component-library.md)。
+
 - Shell 与合成器开发路线见 [development-roadmap.md](docs/development-roadmap.md)。
 - 统一窗口标题栏首版：28px、右侧三圆点、居中标题，按应用装饰协商启用，见 [实现与验收](docs/p1-compact-titlebar-2026-12-07.md)。
 - 2026-12-05 的构建、桌面实测与已知问题见 [P0 开发基线](docs/p0-baseline-2026-12-05.md)。

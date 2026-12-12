@@ -178,8 +178,9 @@ impl TrayMenu {
         let depth = self.stack.borrow().len();
         if depth > 1 {
             let back = menu_button("← 返回", false);
-            let this = Rc::clone(self);
+            let this = Rc::downgrade(self);
             back.connect_clicked(move |_| {
+                let Some(this) = this.upgrade() else { return };
                 this.stack.borrow_mut().pop();
                 this.rebuild();
             });
@@ -210,8 +211,9 @@ impl TrayMenu {
             };
 
             let button = menu_button(&text, child.enabled);
-            let this = Rc::clone(self);
+            let this = Rc::downgrade(self);
             button.connect_clicked(move |_| {
+                let Some(this) = this.upgrade() else { return };
                 if submenu {
                     this.stack.borrow_mut().push(child.clone());
                     this.rebuild();

@@ -1,49 +1,29 @@
 window.installer-window {
-  background-color: #1f1f1f;
+  background-color: @yimi_page;
 }
 
 .installer-card {
-  background-color: #1f1f1f;
+  background-color: @yimi_page;
 }
 
 .installer-name {
-  color: rgba(255, 255, 255, 0.92);
+  color: @yimi_text;
   font-size: 17px;
   font-weight: 600;
 }
 
 .installer-detail {
-  color: rgba(255, 255, 255, 0.65);
+  color: @yimi_secondary;
   font-size: 12px;
 }
 
 .installer-hint {
-  color: rgba(255, 255, 255, 0.55);
+  color: @yimi_secondary;
   font-size: 12px;
   margin-top: 6px;
 }
 
 .installer-status {
-  color: #266fe8;
+  color: @yimi_brand;
   font-size: 12px;
-}
-
-.installer-primary {
-  background-color: #0052d9;
-  background-image: none;
-  border: none;
-  box-shadow: none;
-  color: #ffffff;
-  border-radius: 8px;
-  padding: 4px 16px;
-}
-
-.installer-secondary {
-  background-color: rgba(255, 255, 255, 0.08);
-  background-image: none;
-  border: none;
-  box-shadow: none;
-  color: rgba(255, 255, 255, 0.90);
-  border-radius: 8px;
-  padding: 4px 14px;
 }

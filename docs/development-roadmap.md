@@ -86,11 +86,12 @@ P0 已建立基线，检查结果与已知失败见 [p0-baseline-2026-12-05.md](
 - 系统默认字体评估 Google Noto：界面西文优先评估 Noto Sans、简体中文评估 Noto Sans CJK SC，等宽与 emoji 分别评估 Noto Sans Mono、Noto Color Emoji。统一 fontconfig、GTK、Qt 与 Web 界面的回退规则，验证中英文混排、字重、HiDPI 与安装包体积；保留用户字体设置。Noto 使用 Open Font License，可随系统分发，需保留许可证与版权声明。来源：[Noto 使用说明](https://notofonts.github.io/noto-docs/website/use/)、[Noto CJK](https://github.com/notofonts/noto-cjk)。此项先列入计划，当前优先修复交互问题。
 - 依据测量优化空闲唤醒、IPC 请求、渲染损伤与启动开销；硬件光标等优化以实际收益为依据。
 
-## P5：自研登录界面（低优先级，暂不开发）
+## P5：自研登录界面（已开始开发）
 
 2026-12-08 用户确定：后续登录界面由 Yimi 自研，产品行为与体验参考 Noctalia 家族 greeter。优先级排在合成器核心功能、单屏稳定性、常用应用兼容性及日常体验之后；本轮仅列计划，不替换当前登录管理器。
 
-- 先规划用户选择、密码输入、登录失败反馈、会话选择、键盘布局、显示缩放和电源操作。
+- 2026-12-11：开始实现 `shell/yimi-greeter`，使用 greetd 认证，仅启动 Yimi 合成器，不提供合成器或会话选择。接入与验证边界见 [greeter 开发记录](greeter.md)。
+- 后续完善用户选择、键盘布局、显示缩放和电源操作。
 - 开发前明确认证与会话启动的责任边界，选择可维护的登录管理器/认证后端接入方式，保留现有登录与回退入口。
 - 与桌面统一字体、壁纸和视觉 token，验证中文、键盘导航与多显示器登录场景。
 - Noctalia 及其他参考项目的记录统一留在开发/设计文档，不写入 README；greeter 计划同样只保留在本路线和内部设计文档中。

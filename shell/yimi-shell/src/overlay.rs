@@ -458,7 +458,7 @@ fn fill_control_center(
     // 读取线程常驻：打开控制中心时 nudge 一次，只在这里 fork 子进程。
     let (nudge_tx, nudge_rx) = std::sync::mpsc::channel::<()>();
     bus.register(nudge_tx.clone());
-    let (snapshot_tx, snapshot_rx) = async_channel::unbounded::<Indicators>();
+    let (snapshot_tx, snapshot_rx) = async_channel::bounded::<Indicators>(1);
     std::thread::spawn(move || loop {
         if nudge_rx.recv().is_err() {
             break;

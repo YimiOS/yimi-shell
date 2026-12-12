@@ -1,0 +1,153 @@
+window.yimi-window { background-color: @yimi_page; color: @yimi_text; }
+.yimi-page { padding: 24px; }
+.yimi-card { background-color: @yimi_surface; color: @yimi_text; border: 1px solid @yimi_border; border-radius: 6px; padding: 16px; }
+.yimi-title { font-size: 24px; font-weight: 700; color: @yimi_text; }
+.yimi-subtitle { font-size: 14px; color: @yimi_secondary; }
+.yimi-muted { font-size: 12px; color: @yimi_secondary; }
+.yimi-value { font-size: 32px; font-weight: 700; color: @yimi_text; }
+.yimi-danger { color: @yimi_error; }
+.yimi-success { color: @yimi_success; }
+.yimi-warning { color: @yimi_warning; }
+button.yimi-button, button.yimi-primary {
+  min-height: 24px; padding: 3px 16px; border-radius: 3px;
+  border: 1px solid @yimi_border; background-image: none;
+  background-color: @yimi_surface; color: @yimi_text; box-shadow: none;
+}
+button.yimi-button:hover { background-color: @yimi_hover; }
+button.yimi-primary { background-color: @yimi_brand; border-color: @yimi_brand; color: white; }
+button.yimi-primary:hover { background-color: @yimi_brand_hover; }
+button.yimi-primary:active { background-color: @yimi_brand_active; }
+button.yimi-danger-button { background-color: @yimi_error; border-color: @yimi_error; color: white; }
+button.yimi-danger-button:hover { background-color: shade(@yimi_error, 1.1); }
+button.yimi-danger-button:active { background-color: shade(@yimi_error, 0.9); }
+button.yimi-button:focus-visible, button.yimi-primary:focus-visible,
+entry.yimi-input:focus-within { outline: 2px solid @yimi_brand; outline-offset: 2px; }
+button.yimi-button:disabled, button.yimi-primary:disabled { opacity: 0.4; }
+entry.yimi-input { min-height: 30px; padding: 0 8px; border: 1px solid @yimi_border; border-radius: 3px; background-color: @yimi_surface; color: @yimi_text; box-shadow: none; }
+entry.yimi-input:disabled { opacity: 0.4; }
+/* Set child label colors explicitly: system themes may style labels directly. */
+button.yimi-button label { color: @yimi_text; }
+button.yimi-primary label, button.yimi-danger-button label { color: white; }
+window.yimi-window { font-family: "Noto Sans", "Noto Sans CJK SC", sans-serif; }
+
+/* Match the gallery theme label to the surrounding UI typography. */
+checkbutton.yimi-theme-toggle label {
+  font-family: "Noto Sans", "Noto Sans CJK SC", sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  color: @yimi_text;
+}
+
+/* Terminal-sized toolbar controls; no selectors reach VTE's character grid. */
+button.yimi-icon-button, menubutton.yimi-menu-button > button {
+  min-width: 28px; min-height: 28px; padding: 2px;
+  border: 1px solid transparent; border-radius: 3px;
+  background: transparent; color: @yimi_text; box-shadow: none;
+}
+button.yimi-icon-button:hover, menubutton.yimi-menu-button > button:hover { background: @yimi_hover; }
+button.yimi-icon-button:active, menubutton.yimi-menu-button > button:active { background: @yimi_selected; }
+button.yimi-icon-button:focus-visible, menubutton.yimi-menu-button > button:focus-visible {
+  outline: 2px solid @yimi_brand; outline-offset: -2px;
+}
+button.yimi-icon-button:disabled { opacity: 0.4; }
+searchbar.yimi-search-toolbar > revealer > box {
+  background: @yimi_surface; color: @yimi_text;
+  border-bottom: 1px solid @yimi_border; padding: 8px 12px;
+}
+searchentry.yimi-input {
+  min-height: 30px; padding: 0 8px; border: 1px solid @yimi_border;
+  border-radius: 3px; background: @yimi_page; color: @yimi_text; box-shadow: none;
+}
+searchentry.yimi-input:focus-within { border-color: @yimi_brand; }
+searchentry.yimi-input.error { border-color: @yimi_error; }
+window.yimi-window popover.menu > contents {
+  background: @yimi_surface; color: @yimi_text; border: 1px solid @yimi_border;
+  border-radius: 6px; padding: 5px; box-shadow: 0 6px 20px rgba(0,0,0,0.2);
+}
+window.yimi-window popover.menu modelbutton { border-radius: 3px; min-height: 28px; padding: 2px 10px; }
+window.yimi-window popover.menu modelbutton:hover { background: @yimi_hover; }
+/* AdwTabBar keeps its native drag, overflow, close and keyboard behavior. */
+.yimi-tab-bar { background: @yimi_surface; color: @yimi_text; border-bottom: 1px solid @yimi_border; padding: 2px 8px; }
+.yimi-tab-bar tabbox { min-height: 32px; }
+.yimi-tab-bar tab {
+  background: transparent; color: @yimi_secondary; border: 1px solid transparent;
+  border-radius: 6px; box-shadow: none; min-height: 28px; padding: 0 8px; margin: 0 3px;
+}
+.yimi-tab-bar tab:hover { background: @yimi_hover; }
+.yimi-tab-bar tab:selected { background: @yimi_selected; color: @yimi_brand; }
+.yimi-tab-bar tab button { min-width: 22px; min-height: 22px; padding: 0; box-shadow: none; }
+.yimi-tab-bar tab button:hover { background: @yimi_hover; }
+.yimi-tab-bar > revealer > box {
+  background: @yimi_surface; color: @yimi_text; box-shadow: none;
+}
+.yimi-tab-bar tab label { color: @yimi_secondary; }
+.yimi-tab-bar tab:selected label { color: @yimi_brand; }
+
+/* Card tabs: selected surface joins the page, no pill-shaped selection. */
+notebook.yimi-card-tabs { background: @yimi_surface; color: @yimi_text; }
+notebook.yimi-card-tabs > header {
+  background: @yimi_hover; border: none; border-bottom: 1px solid @yimi_border;
+  padding: 0; box-shadow: none;
+}
+notebook.yimi-card-tabs > header > tabs { padding: 0; }
+notebook.yimi-card-tabs > header > tabs > tab {
+  background: @yimi_hover; color: @yimi_secondary;
+  border: none; border-right: 1px solid @yimi_border; border-radius: 0;
+  min-height: 40px; padding: 4px 16px; margin: 0;
+  box-shadow: none; outline-offset: -3px;
+}
+notebook.yimi-card-tabs > header > tabs > tab:hover { background: @yimi_page; }
+notebook.yimi-card-tabs > header > tabs > tab:checked {
+  background: @yimi_surface; color: @yimi_brand;
+  box-shadow: 0 1px @yimi_surface;
+}
+notebook.yimi-card-tabs > header > tabs > tab label { color: @yimi_secondary; }
+notebook.yimi-card-tabs > header > tabs > tab:checked label { color: @yimi_brand; }
+notebook.yimi-card-tabs > stack { background: @yimi_surface; color: @yimi_text; border: none; }
+notebook.yimi-card-tabs button.yimi-card-tabs-close {
+  min-width: 20px; min-height: 20px; padding: 0; color: @yimi_secondary;
+}
+notebook.yimi-card-tabs button.yimi-card-tabs-add {
+  min-width: 40px; min-height: 40px; border-left: 1px solid @yimi_border; border-radius: 0;
+}
+
+/* TDesign-inspired confirmation presentation over native AdwAlertDialog. */
+.yimi-confirmation-dialog {
+  font-family: "Noto Sans", "Noto Sans CJK SC", sans-serif;
+  color: @yimi_text;
+}
+.yimi-confirmation-dialog > contents,
+.yimi-confirmation-surface {
+  background: @yimi_surface; color: @yimi_text;
+  border: 1px solid @yimi_border; border-radius: 6px;
+}
+.yimi-confirmation-dialog .message-area { padding: 24px 24px 16px; }
+.yimi-confirmation-dialog .heading-bin { padding: 0; margin: 0 0 8px; }
+.yimi-confirmation-dialog .heading-bin label { font-size: 18px; font-weight: 700; color: @yimi_text; }
+.yimi-confirmation-dialog label.body { font-size: 14px; color: @yimi_secondary; }
+.yimi-confirmation-dialog .response-area { padding: 8px 24px 24px; }
+.yimi-confirmation-dialog .response-area button {
+  background: @yimi_surface; color: @yimi_text;
+  border: 1px solid @yimi_border; border-radius: 3px;
+  background-image: none; box-shadow: none; min-height: 30px; padding: 0 16px;
+}
+.yimi-confirmation-dialog .response-area button label { color: @yimi_text; }
+.yimi-confirmation-dialog .response-area button:hover { background: @yimi_hover; }
+.yimi-confirmation-dialog .response-area button.destructive-action { background: @yimi_error; border-color: @yimi_error; }
+.yimi-confirmation-dialog .response-area button.suggested-action { background: @yimi_brand; border-color: @yimi_brand; }
+.yimi-confirmation-dialog .response-area button.destructive-action label,
+.yimi-confirmation-dialog .response-area button.suggested-action label { color: white; }
+.yimi-confirmation-dialog .response-area button.destructive-action:hover { background: shade(@yimi_error, 1.1); }
+.yimi-confirmation-dialog .response-area button.suggested-action:hover { background: @yimi_brand_hover; }
+.yimi-confirmation-dialog .response-area button:focus-visible { outline: 2px solid @yimi_brand; outline-offset: 2px; }
+/* Reserve vertical glyph room: Adw's compact title/body styles can clip CJK ink. */
+.yimi-confirmation-dialog .heading-bin label {
+  min-height: 28px;
+  padding-top: 5px;
+  padding-bottom: 3px;
+}
+.yimi-confirmation-dialog label.body {
+  min-height: 24px;
+  padding-top: 3px;
+  padding-bottom: 3px;
+}

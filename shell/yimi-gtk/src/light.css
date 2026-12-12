@@ -1,0 +1,14 @@
+/* TDesign semantic tokens mapped to GTK named colors; see README. */
+@define-color yimi_page #eeeeee;
+@define-color yimi_surface #ffffff;
+@define-color yimi_hover #f3f3f3;
+@define-color yimi_border #dddddd;
+@define-color yimi_text rgba(0, 0, 0, 0.90);
+@define-color yimi_secondary rgba(0, 0, 0, 0.60);
+@define-color yimi_brand #0052d9;
+@define-color yimi_brand_hover #366ef4;
+@define-color yimi_brand_active #003cab;
+@define-color yimi_selected #f2f3ff;
+@define-color yimi_error #d54941;
+@define-color yimi_success #2ba471;
+@define-color yimi_warning #e37318;

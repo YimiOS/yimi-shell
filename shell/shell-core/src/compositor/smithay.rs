@@ -191,7 +191,8 @@ impl CompositorClient for SmithayClient {
         // Subscription connections are long-lived and may sit idle; do not
         // inherit the short query timeout.
         stream.set_read_timeout(None)?;
-        let (sender, receiver) = async_channel::unbounded();
+        // Initial snapshots fit; backpressure bounds memory during UI stalls.
+        let (sender, receiver) = async_channel::bounded(64);
 
         // niri's event stream starts with a snapshot; the Smithay socket only
         // pushes diffs, so seed the Shell before it processes events.

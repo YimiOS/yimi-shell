@@ -1,0 +1,23 @@
+/* Same TDesign dark tokens as the native shell. */
+@define-color brand #0052d9;
+window.greeter { background-image: radial-gradient(ellipse at 15% 90%, #19344b 0%, transparent 65%), radial-gradient(ellipse at 85% 10%, #24375c 0%, transparent 65%), linear-gradient(145deg, #181818, #1f2630); color: rgba(255,255,255,0.90); font-family: "Noto Sans", "Noto Sans CJK SC", sans-serif; }
+.header { padding: 22px 30px; color: rgba(255,255,255,0.55); font-size: 12px; }
+.brand { color: rgba(255,255,255,0.90); font-size: 18px; font-weight: 700; }
+.clock { font-size: 68px; font-weight: 300; margin-top: 6px; letter-spacing: 1px; }
+.date { font-size: 15px; color: rgba(255,255,255,0.70); margin-top: 3px; }
+.avatar { min-width: 88px; min-height: 88px; border-radius: 50%; background-image: linear-gradient(135deg, #266fe8, #0052d9); border: 2px solid rgba(255,255,255,0.20); font-size: 34px; font-weight: 500; color: white; box-shadow: 0 8px 24px rgba(0,0,0,0.18); }
+.account-name { font-size: 23px; font-weight: 600; margin-top: 3px; margin-bottom: 2px; }
+.status { font-size: 13px; color: rgba(255,255,255,0.55); }
+.greeter entry, .greeter passwordentry { background: rgba(31,31,31,0.85); color: rgba(255,255,255,0.90); border: 1px solid rgba(255,255,255,0.22); border-radius: 6px; min-height: 38px; box-shadow: none; }
+.greeter passwordentry entry { border: none; background: transparent; min-height: 32px; }
+.greeter button { border-radius: 6px; box-shadow: none; background-image: none; transition: background-color 120ms ease; }
+.greeter button.primary { background: @brand; color: white; border: none; min-height: 38px; font-size: 14px; }
+.greeter button.primary:hover { background: #266fe8; }
+.greeter button.primary:disabled { background: #25334c; color: rgba(255,255,255,0.35); }
+.greeter button.text-button { background: transparent; color: rgba(255,255,255,0.70); border: none; padding: 6px 12px; }
+.greeter button.text-button:hover, .greeter button.account-button:hover { background: rgba(255,255,255,0.08); }
+.greeter button:focus-visible, .greeter entry:focus-within, .greeter passwordentry:focus-within { outline: 2px solid #266fe8; outline-offset: 2px; }
+.accounts { margin: 4px 24px; }
+.greeter button.account-button { background: transparent; border: none; color: rgba(255,255,255,0.70); padding: 8px 16px; min-width: 64px; font-size: 12px; }
+.account-avatar { background: #34415b; color: rgba(255,255,255,0.90); border: 1px solid rgba(255,255,255,0.16); border-radius: 50%; min-height: 36px; min-width: 36px; font-size: 17px; }
+.footer { font-size: 11px; color: rgba(255,255,255,0.35); margin: 8px 20px 18px; }

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["shell-core", "yimi-shell", "yimi-launchpad", "yimi-search", "yimi-installer"]
+members = ["yimi-gtk", "shell-core", "yimi-shell", "yimi-launchpad", "yimi-search", "yimi-installer", "yimi-greeter"]
 
 [workspace.package]
 version = "0.1.0"

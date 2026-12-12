@@ -138,6 +138,8 @@ struct BundleInfoFile {
 #[derive(Deserialize)]
 struct EnhancedInfo {
     #[serde(default)]
+    schema: u32,
+    #[serde(default)]
     id: String,
     #[serde(default)]
     name: String,
@@ -512,8 +514,8 @@ fn import_appimage_mode(
     if !source.is_file() {
         return Err(format!("不是文件: {}", source.display()));
     }
-    if system && !is_root() {
-        return Err("--system 需要 root；默认导入到 ~/Applications".to_string());
+    if system {
+        return Err("不支持系统级应用导入；用户应用安装到 ~/Applications".to_string());
     }
 
     let unique = SystemTime::now()
@@ -549,6 +551,15 @@ fn import_appimage_mode(
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
             Err(err) => return Err(format!("读取 yimi.toml 失败: {err}")),
         };
+        if let Some(info) = &enhanced {
+            if info.schema != 1 || info.id.trim().is_empty() || info.name.trim().is_empty() {
+                return Err("yimi.toml 必须包含 schema = 1、id 和 name".to_string());
+            }
+            if sanitize_id(&info.id) != info.id {
+                return Err("yimi.toml 中的 id 无效".to_string());
+            }
+        }
+        let kind = if enhanced.is_some() { "mapp" } else { "iapp" };
         let desktop = if let Some(info) = &enhanced {
             if info.desktop.is_empty() {
                 None
@@ -589,9 +600,9 @@ fn import_appimage_mode(
                 .unwrap_or_else(|| file_stem.clone()),
         );
         if let Some(expected) = expected_id {
-            if format!("iapp:{id}") != expected {
+            if format!("{kind}:{id}") != expected {
                 return Err(format!(
-                    "更新包 ID 不匹配：期望 {expected}，实际 iapp:{id}；未替换应用"
+                    "更新包 ID 不匹配：期望 {expected}，实际 {kind}:{id}；未替换应用"
                 ));
             }
         }
@@ -629,14 +640,55 @@ fn import_appimage_mode(
                 .unwrap_or_default(),
         );
 
-        let target = if system {
-            PathBuf::from("/Applications").join(format!("{id}.iapp"))
-        } else {
-            let home = env::var_os("HOME")
-                .map(PathBuf::from)
-                .ok_or_else(|| "HOME 未设置".to_string())?;
-            home.join("Applications").join(format!("{id}.iapp"))
-        };
+        // Refuse ID collisions across scopes and types, including legacy enhanced
+        // iapps. Migration must also update launcher references and is separate.
+        let home = env::var_os("HOME")
+            .map(PathBuf::from)
+            .ok_or_else(|| "HOME 未设置".to_string())?;
+        let user_root = home.join("Applications");
+        let target = user_root.join(format!("{id}.{kind}"));
+        for dir in [PathBuf::from("/Applications"), user_root.clone()] {
+            if let Ok(entries) = fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let Some(ext) = path.extension().and_then(|value| value.to_str()) else {
+                        continue;
+                    };
+                    if !matches!(ext, "mapp" | "iapp") || path == target {
+                        continue;
+                    }
+                    if read_installed(&path, ext, dir == Path::new("/Applications")).is_some_and(
+                        |app| {
+                            app.id
+                                .split_once(':')
+                                .is_some_and(|(_, existing)| existing == id)
+                        },
+                    ) {
+                        return Err(format!(
+                            "应用 ID {id} 已被 {} 使用；请先处理冲突",
+                            path.display()
+                        ));
+                    }
+                }
+            }
+        }
+        if let Ok(entries) = fs::read_dir("/Applications") {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(ext) = path.extension().and_then(|value| value.to_str()) else {
+                    continue;
+                };
+                if matches!(ext, "mapp" | "iapp")
+                    && read_installed(&path, ext, true).is_some_and(|app| {
+                        app.id
+                            .split_once(':')
+                            .is_some_and(|(_, existing)| existing == id)
+                    })
+                {
+                    return Err(format!("应用 ID {id} 属于系统自带应用"));
+                }
+            }
+        }
         if target.exists() && !replace {
             return Err(format!("目标已存在: {}", target.display()));
         }
@@ -737,7 +789,7 @@ fn import_appimage_mode(
         }
 
         Ok(ImportedApp {
-            id: format!("iapp:{id}"),
+            id: format!("{kind}:{id}"),
             path: target,
         })
     })();
@@ -886,50 +938,24 @@ pub fn list_installed() -> Vec<InstalledApp> {
     apps
 }
 
-/// Remove an installed `.iapp` bundle.
-///
-/// `allow_system` only permits `/Applications` removal when the process is
-/// actually root; native `.mapp` bundles are never removable through this API.
+/// Remove a user bundle. System bundles cannot be removed by this API.
 pub fn remove_app(id: &str, allow_system: bool) -> Result<(), String> {
     let app = list_installed()
         .into_iter()
         .find(|app| app.id == id)
         .ok_or_else(|| format!("找不到应用: {id}"))?;
-    if app.kind != "iapp" {
-        return Err(format!(
-            "{} 不是 AppImage 集成应用，不能在这里卸载",
-            app.name
-        ));
-    }
+    let _ = allow_system; // Retained for API compatibility; never grants removal.
     if app.system {
-        if !allow_system {
-            return Err(format!(
-                "{} 是系统级应用；请在终端用 sudo 删除 {}",
-                app.name,
-                app.path.display()
-            ));
-        }
-        if !is_root() {
-            return Err(format!("{} 是系统级应用；卸载需要管理员权限", app.name));
-        }
-        let system_root = Path::new("/Applications");
-        if !app.path.starts_with(system_root) {
-            return Err(format!(
-                "拒绝删除系统目录之外的路径: {}",
-                app.path.display()
-            ));
-        }
-    } else {
-        let home = env::var_os("HOME")
-            .map(PathBuf::from)
-            .ok_or_else(|| "HOME 未设置".to_string())?;
-        let user_root = home.join("Applications");
-        if !app.path.starts_with(&user_root) {
-            return Err(format!(
-                "拒绝删除用户目录之外的路径: {}",
-                app.path.display()
-            ));
-        }
+        return Err(format!("{} 是系统自带应用，不能删除", app.name));
+    }
+    let home = env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| "HOME 未设置".to_string())?;
+    if app.path.parent() != Some(home.join("Applications").as_path()) {
+        return Err(format!(
+            "拒绝删除用户目录之外的路径: {}",
+            app.path.display()
+        ));
     }
     fs::remove_dir_all(&app.path)
         .map_err(|err| format!("删除 {} 失败: {err}", app.path.display()))?;
@@ -1484,9 +1510,6 @@ fn fetch_update_manifest(url: &str) -> Result<String, String> {
 /// The manifest is intentionally small and has no executable content:
 /// `{ "version": "1.3.0", "download_url": "...", "sha256": "...", "notes": "..." }`.
 pub fn check_update(app: &InstalledApp) -> Result<UpdateInfo, String> {
-    if app.kind != "iapp" {
-        return Err("只有 .iapp 支持更新检查".to_string());
-    }
     if app.update_url.trim().is_empty() {
         return Err(format!("{} 没有配置 update_url", app.name));
     }
@@ -1584,7 +1607,7 @@ pub fn load_update_status() -> Option<UpdateStatus> {
 pub fn check_all_updates() -> Result<UpdateStatus, String> {
     let mut results = Vec::new();
     for app in list_installed() {
-        if app.kind != "iapp" || app.update_url.trim().is_empty() {
+        if app.system || app.update_url.trim().is_empty() {
             continue;
         }
         match check_update(&app) {
@@ -1745,32 +1768,18 @@ pub fn update_app(id: &str, allow_system: bool) -> Result<UpdatedApp, String> {
         .into_iter()
         .find(|app| app.id == id)
         .ok_or_else(|| format!("找不到应用: {id}"))?;
-    if app.kind != "iapp" {
-        return Err(format!("{} 不是 AppImage 集成应用，不能更新", app.name));
-    }
+    let _ = allow_system;
     if app.system {
-        if !allow_system {
-            return Err(format!("{} 是系统级应用；更新需要管理员权限", app.name));
-        }
-        if !is_root() {
-            return Err(format!("{} 是系统级应用；更新需要管理员权限", app.name));
-        }
-        if !app.path.starts_with("/Applications") {
-            return Err(format!(
-                "拒绝更新系统目录之外的路径: {}",
-                app.path.display()
-            ));
-        }
-    } else {
-        let home = env::var_os("HOME")
-            .map(PathBuf::from)
-            .ok_or_else(|| "HOME 未设置".to_string())?;
-        if !app.path.starts_with(home.join("Applications")) {
-            return Err(format!(
-                "拒绝更新用户目录之外的路径: {}",
-                app.path.display()
-            ));
-        }
+        return Err(format!("{} 是系统自带应用，不能通过此入口更新", app.name));
+    }
+    let home = env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| "HOME 未设置".to_string())?;
+    if app.path.parent() != Some(home.join("Applications").as_path()) {
+        return Err(format!(
+            "拒绝更新用户目录之外的路径: {}",
+            app.path.display()
+        ));
     }
 
     let info = check_update(&app)?;
